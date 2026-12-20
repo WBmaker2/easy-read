@@ -1,4 +1,6 @@
-import { FolderOpen, Trash2, X } from 'lucide-react';
+import { Download, FolderOpen, Trash2, Upload, X } from 'lucide-react';
+import { useRef } from 'react';
+import { exportProjectAsJsonFile } from '../services/storage/worksheetLibraryDb';
 import type { EasyReadProject } from '../types/easyRead';
 
 interface LibraryDrawerProps {
@@ -6,6 +8,7 @@ interface LibraryDrawerProps {
   items: EasyReadProject[];
   onClose: () => void;
   onSelect: (project: EasyReadProject) => void;
+  onImportFile: (file: File) => void;
   onDelete: (id: string) => void;
 }
 
@@ -14,8 +17,11 @@ export function LibraryDrawer({
   items,
   onClose,
   onSelect,
+  onImportFile,
   onDelete,
 }: LibraryDrawerProps) {
+  const importRef = useRef<HTMLInputElement>(null);
+
   if (!isOpen) return null;
 
   return (
@@ -26,7 +32,7 @@ export function LibraryDrawer({
             <FolderOpen className="h-5 w-5 text-[#1F5E5B]" />
             <div>
               <h2 className="text-sm font-bold text-[#1F2421]">변환 학습지 보관함</h2>
-              <p className="text-xs text-[#565E5A]">IndexedDB 로컬 저장 · {items.length}개</p>
+              <p className="text-xs text-[#565E5A]">IndexedDB 자동 저장 · {items.length}개</p>
             </div>
           </div>
           <button
@@ -36,6 +42,34 @@ export function LibraryDrawer({
             aria-label="보관함 닫기"
           >
             <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Share / Backup toolbar */}
+        <div className="flex items-center justify-between gap-2 border-b border-[#E6E2DA] bg-[#F4F2EC] px-4 py-2.5">
+          <span className="text-[11px] font-medium text-[#565E5A]">
+            동료 교사 공유용 `.easyread.json`
+          </span>
+          <input
+            ref={importRef}
+            type="file"
+            accept=".json,.easyread.json"
+            className="sr-only"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) {
+                onImportFile(file);
+                e.target.value = '';
+              }
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => importRef.current?.click()}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#D6D1C7] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#1F2421] hover:bg-[#EAF3F2]"
+          >
+            <Upload className="h-3.5 w-3.5 text-[#1F5E5B]" />
+            JSON 가져오기
           </button>
         </div>
 
@@ -83,14 +117,25 @@ export function LibraryDrawer({
                       {new Date(item.updatedAt).toLocaleString('ko-KR')}
                     </p>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onDelete(item.id)}
-                    className="rounded-lg p-1.5 text-[#858B87] hover:bg-[#FEF2F2] hover:text-[#B91C1C]"
-                    aria-label={`${item.diagnosis.documentTitle} 삭제`}
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  <div className="flex flex-col gap-1">
+                    <button
+                      type="button"
+                      onClick={() => exportProjectAsJsonFile(item)}
+                      className="rounded-lg p-1.5 text-[#565E5A] hover:bg-[#EAF3F2] hover:text-[#1F5E5B]"
+                      title=".easyread.json 백업/공유"
+                      aria-label={`${item.diagnosis.documentTitle} JSON 내보내기`}
+                    >
+                      <Download className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDelete(item.id)}
+                      className="rounded-lg p-1.5 text-[#858B87] hover:bg-[#FEF2F2] hover:text-[#B91C1C]"
+                      aria-label={`${item.diagnosis.documentTitle} 삭제`}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
               </div>
             ))

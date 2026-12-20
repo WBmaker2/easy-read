@@ -39,7 +39,6 @@ export function App() {
       {/* Slim Sticky Top Header */}
       <header className="no-print sticky top-0 z-30 border-b border-[#E6E2DA] bg-white/95 backdrop-blur-sm">
         <div className="mx-auto flex h-14 max-w-[1600px] items-center justify-between gap-3 px-4 sm:px-6">
-          {/* Brand */}
           <button
             type="button"
             onClick={() => studio.setStep('input')}
@@ -56,8 +55,10 @@ export function App() {
             </div>
           </button>
 
-          {/* Step pills */}
-          <nav className="flex items-center gap-1 rounded-xl border border-[#E6E2DA] bg-[#FAF9F6] p-1" aria-label="작업 단계">
+          <nav
+            className="flex items-center gap-1 rounded-xl border border-[#E6E2DA] bg-[#FAF9F6] p-1"
+            aria-label="작업 단계"
+          >
             <button
               type="button"
               onClick={() => studio.setStep('input')}
@@ -83,7 +84,6 @@ export function App() {
             </button>
           </nav>
 
-          {/* Actions */}
           <div className="flex items-center gap-1.5">
             {studio.step === 'studio' && studio.activeProject && (
               <>
@@ -123,11 +123,12 @@ export function App() {
                   }`}
                 >
                   <GraduationCap className="h-3.5 w-3.5" />
-                  <span className="hidden lg:inline">IEP 팁</span>
+                  <span className="hidden lg:inline">IEP·루브릭</span>
                 </button>
                 <ExportWorksheetMenu
                   project={studio.activeProject}
                   activeLevel={studio.activeLevel}
+                  onePageFit={studio.onePageFit}
                   onPrintActive={() => triggerPrint('active')}
                   onPrintAllThree={() => triggerPrint('all')}
                   onNotify={studio.showToast}
@@ -161,7 +162,9 @@ export function App() {
               title="Google AI Studio API 키 설정"
             >
               <KeyRound className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">{studio.apiKey ? '키 연결됨' : 'API 키'}</span>
+              <span className="hidden xl:inline">
+                {studio.apiKey ? (studio.sessionOnlyKey ? '세션 키' : '키 연결됨') : 'API 키'}
+              </span>
             </button>
           </div>
         </div>
@@ -175,12 +178,13 @@ export function App() {
             source={studio.source}
             hasApiKey={Boolean(studio.apiKey)}
             isRunning={studio.isRunning}
+            hasCheckpoint={studio.hasCheckpoint}
             progress={studio.progress}
             errorMessage={studio.errorMessage}
             onChangeConfig={studio.setConfig}
             onToggleProfile={studio.updateSupportProfile}
             onChangeSource={studio.setSource}
-            onRunTransform={() => void studio.runTransform()}
+            onRunTransform={(opts) => void studio.runTransform(opts)}
             onCancelTransform={studio.cancelTransform}
             onOpenApiKeyModal={() => setApiModalOpen(true)}
             onOpenDemo={studio.openDemoProject}
@@ -189,14 +193,20 @@ export function App() {
       ) : (
         <main className="no-print flex min-h-0 flex-1 flex-col lg:h-[calc(100vh-3.5rem)] lg:overflow-hidden">
           <ReadabilityKpiBar
-            readability={studio.activeProject.readability}
+            project={studio.activeProject}
             activeLevel={studio.activeLevel}
-            antiStigmaMode={studio.activeProject.config.supportProfile.antiStigmaMode}
           />
           <div className="flex min-h-0 flex-1 flex-col lg:flex-row lg:overflow-hidden">
             <SplitCompareEditor
               project={studio.activeProject}
               activeLevel={studio.activeLevel}
+              onePageFit={studio.onePageFit}
+              canUndo={studio.canUndo}
+              canRedo={studio.canRedo}
+              regeneratingQuestionId={studio.regeneratingQuestionId}
+              onUndo={studio.undo}
+              onRedo={studio.redo}
+              onToggleOnePageFit={() => studio.setOnePageFit((v) => !v)}
               onSelectLevel={studio.setActiveLevel}
               onUpdateCommonTitle={studio.updateCommonTitle}
               onUpdateCommonObjective={studio.updateCommonObjective}
@@ -205,6 +215,9 @@ export function App() {
               onAddGlossary={studio.addGlossaryEntry}
               onRemoveGlossary={studio.removeGlossaryEntry}
               onUpdateQuestion={studio.updateQuestion}
+              onRegenerateQuestion={(lvl, idx, mode) =>
+                void studio.regenerateQuestionAction(lvl, idx, mode)
+              }
             />
             <TeacherIepDrawer
               isOpen={iepDrawerOpen}
@@ -215,7 +228,7 @@ export function App() {
         </main>
       )}
 
-      {/* Hidden Print-Only A4 Sheets (Active Level or All 3 Anti-Stigma Handouts) */}
+      {/* Print-Only A4 Sheets */}
       {studio.activeProject && (
         <div className="hidden print:block">
           {levelsToPrint.map((lvl, idx) => (
@@ -230,6 +243,11 @@ export function App() {
                   studio.activeProject!.diagnosis.documentTitle
                 }
                 antiStigmaMode={studio.activeProject!.config.supportProfile.antiStigmaMode}
+                onePageFit={studio.onePageFit}
+                showInlineBilingual={
+                  studio.activeProject!.config.supportProfile.bilingualGlossaryLang !== 'none' &&
+                  studio.activeProject!.config.supportProfile.bilingualOutputMode === 'inline'
+                }
                 className="print-only-sheet"
               />
             </div>
@@ -237,10 +255,10 @@ export function App() {
         </div>
       )}
 
-      {/* Modals & Drawers */}
       <ApiKeyModal
         isOpen={apiModalOpen}
         apiKey={studio.apiKey}
+        sessionOnlyKey={studio.sessionOnlyKey}
         model={studio.model}
         onSaveKey={studio.setApiKey}
         onSaveModel={studio.setModel}
@@ -252,10 +270,10 @@ export function App() {
         items={studio.library}
         onClose={() => setLibraryOpen(false)}
         onSelect={studio.loadFromLibrary}
+        onImportFile={(file) => void studio.importProjectFile(file)}
         onDelete={(id) => void studio.removeFromLibrary(id)}
       />
 
-      {/* Toast */}
       {studio.toastMessage && (
         <div
           role="status"

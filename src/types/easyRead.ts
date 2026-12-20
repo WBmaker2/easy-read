@@ -4,6 +4,10 @@ export type DiscreteMarker = '●' | '◐' | '○';
 
 export type SourceInputKind = 'text' | 'pdf' | 'image' | 'hwpx';
 
+export type BilingualGlossaryLang = 'none' | 'en' | 'vi' | 'zh' | 'ru' | 'mn';
+
+export type BilingualOutputMode = 'inline' | 'separate_card';
+
 export type SchoolGradeOption =
   | '초등 1~2학년'
   | '초등 3~4학년'
@@ -26,6 +30,8 @@ export interface SupportProfile {
   includeWordBank: boolean;
   largeFont14pt: boolean;
   antiStigmaMode: boolean;
+  bilingualGlossaryLang: BilingualGlossaryLang;
+  bilingualOutputMode: BilingualOutputMode;
 }
 
 export interface PipelineConfig {
@@ -35,15 +41,28 @@ export interface PipelineConfig {
   supportProfile: SupportProfile;
 }
 
+export interface SourceImageItem {
+  id: string;
+  fileName: string;
+  base64Data: string;
+  mimeType: string;
+  previewUrl: string;
+  width: number;
+  height: number;
+}
+
 export interface SourceInputPayload {
   kind: SourceInputKind;
   fileName?: string;
   rawText: string;
-  /** base64 encoded file data (without data: prefix) for PDF/image */
+  /** base64 encoded PDF data (without data: prefix) */
   base64Data?: string;
   mimeType?: string;
-  /** Object/data URL for image thumbnail preview */
+  /** Single image preview fallback */
   previewUrl?: string;
+  /** Multi-page worksheet photo queue (up to 5 recommended) */
+  images?: SourceImageItem[];
+  fileSizeBytes?: number;
   extractionMeta?: {
     paragraphCount: number;
     tableCount: number;
@@ -78,6 +97,14 @@ export interface GlossaryEntry {
   term: string;
   easyMeaning: string;
   example: string;
+  translatedTerm?: string;
+  translatedMeaning?: string;
+}
+
+export interface AdaptedTableBlock {
+  caption?: string;
+  headers: string[];
+  rows: string[][];
 }
 
 export interface AdaptedPassage {
@@ -85,6 +112,7 @@ export interface AdaptedPassage {
   heading?: string;
   text: string;
   boldKeywords: string[];
+  table?: AdaptedTableBlock;
 }
 
 export interface AdaptedQuestion {
@@ -120,6 +148,8 @@ export interface LevelReadabilityMetrics {
   avgWordsPerSentence: number;
   longSentenceCount: number;
   longSentenceRatioPct: number;
+  connectorCount: number;
+  connectorDensityPer100Words: number;
   difficultTermCount: number;
   difficultTermReductionPct: number;
   preservedTermsFound: number;
@@ -135,6 +165,20 @@ export interface ReadabilityComparison {
   summaryHeadline: string;
 }
 
+export interface LevelAnswerKeyItem {
+  no: string;
+  level1Answer: string;
+  level2Answer: string;
+  level3Answer: string;
+}
+
+export interface RubricRow {
+  criterion: string;
+  high: string;
+  mid: string;
+  support: string;
+}
+
 export interface TeacherIepGuide {
   oneMinutePrepTips: string[];
   oralScaffoldingPrompts: string[];
@@ -142,6 +186,9 @@ export interface TeacherIepGuide {
   recommendedFontSizePt: number;
   verificationSummary: string;
   codeExecutionReport?: string;
+  answerKeys?: LevelAnswerKeyItem[];
+  rubricRows?: RubricRow[];
+  observationDrafts?: string[];
 }
 
 export interface EasyReadProject {
@@ -159,12 +206,27 @@ export interface EasyReadProject {
   teacherGuide: TeacherIepGuide;
 }
 
+export const BILINGUAL_LANG_OPTIONS: Array<{
+  code: BilingualGlossaryLang;
+  label: string;
+  nativeLabel: string;
+}> = [
+  { code: 'none', label: '사용 안 함', nativeLabel: '한국어 전용' },
+  { code: 'en', label: '영어', nativeLabel: 'English' },
+  { code: 'vi', label: '베트남어', nativeLabel: 'Tiếng Việt' },
+  { code: 'zh', label: '중국어(간체)', nativeLabel: '中文' },
+  { code: 'ru', label: '러시아어', nativeLabel: 'Русский' },
+  { code: 'mn', label: '몽골어', nativeLabel: 'Монгол' },
+];
+
 export const DEFAULT_SUPPORT_PROFILE: SupportProfile = {
   oneSentenceOneIdea: true,
   includeGlossaryBox: true,
   includeWordBank: true,
   largeFont14pt: true,
   antiStigmaMode: true,
+  bilingualGlossaryLang: 'none',
+  bilingualOutputMode: 'separate_card',
 };
 
 export const LEVEL_MARKER_MAP: Record<WorksheetLevelNumber, DiscreteMarker> = {

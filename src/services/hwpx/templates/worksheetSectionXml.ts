@@ -1,14 +1,18 @@
-import type { AdaptedWorksheetLevel, EasyReadProject } from '../../../types/easyRead';
+import {
+  BILINGUAL_LANG_OPTIONS,
+  type AdaptedWorksheetLevel,
+  type BilingualGlossaryLang,
+  type BilingualOutputMode,
+  type EasyReadProject,
+  type GlossaryEntry,
+} from '../../../types/easyRead';
 import { buildInlineEquationRunXml, parseInlineSegments } from '../mathToHwpxConverter';
 import { escapeXml } from '../xmlEscape';
 
-// A4 standard dimensions in HWPUNIT (1mm ≈ 283.465 hwpunit)
 const A4_WIDTH = 59528;
 const A4_HEIGHT = 84188;
 const MARGIN_LEFT = 5102; // 18mm
 const MARGIN_RIGHT = 5102; // 18mm
-const MARGIN_TOP = 4535; // 16mm
-const MARGIN_BOTTOM = 3402; // 12mm
 const PRINTABLE_WIDTH = A4_WIDTH - MARGIN_LEFT - MARGIN_RIGHT; // 49324
 
 function normalizeColumnWidths(weights: number[], totalWidth = PRINTABLE_WIDTH): number[] {
@@ -98,8 +102,8 @@ function buildTableBlockXml(
           for (let k = 0; k < colSpan; k++) {
             cellWidth += colWidths[colAddr + k] ?? 0;
           }
-          const padX = cell.padX ?? 260;
-          const padY = cell.padY ?? 180;
+          const padX = cell.padX ?? 240;
+          const padY = cell.padY ?? 150;
           const lines = cell.lines.length > 0 ? cell.lines : [''];
 
           const parasXml = lines
@@ -131,7 +135,7 @@ ${parasXml}
       <hp:tbl id="${tableId}" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="0" rowCnt="${rows.length}" colCnt="${colWidths.length}" cellSpacing="0" borderFillIDRef="1" noAdjust="0">
         <hp:sz width="${PRINTABLE_WIDTH}" widthRelTo="ABSOLUTE" height="${totalHeight}" heightRelTo="ABSOLUTE" protect="0"/>
         <hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>
-        <hp:outMargin left="0" right="0" top="${options.outMarginTop ?? 140}" bottom="${options.outMarginBottom ?? 220}"/>
+        <hp:outMargin left="0" right="0" top="${options.outMarginTop ?? 120}" bottom="${options.outMarginBottom ?? 180}"/>
         <hp:inMargin left="0" right="0" top="0" bottom="0"/>
 ${rowsXml}
       </hp:tbl>
@@ -142,8 +146,11 @@ ${rowsXml}
 function buildSectionHeaderP(
   footerMarkerText: string,
   antiStigmaMode: boolean,
+  onePageFit: boolean,
   ctx: RichParagraphCtx,
 ): string {
+  const marginTop = onePageFit ? 3118 : 4535; // 11mm vs 16mm
+  const marginBottom = onePageFit ? 2268 : 3402; // 8mm vs 12mm
   const footerContent = antiStigmaMode
     ? `<hp:run charPrIDRef="6"><hp:t>- </hp:t><hp:ctrl><hp:autoNum num="1" numType="PAGE"><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar="" supscript="0"/></hp:autoNum></hp:ctrl><hp:t> -   </hp:t></hp:run><hp:run charPrIDRef="5"><hp:t>${escapeXml(footerMarkerText)}</hp:t></hp:run>`
     : `<hp:run charPrIDRef="6"><hp:t>- </hp:t><hp:ctrl><hp:autoNum num="1" numType="PAGE"><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar="" supscript="0"/></hp:autoNum></hp:ctrl><hp:t> -</hp:t></hp:run>`;
@@ -155,7 +162,7 @@ function buildSectionHeaderP(
         <hp:startNum pageStartsOn="BOTH" page="0" pic="0" tbl="0" equation="0"/>
         <hp:visibility hideFirstHeader="0" hideFirstFooter="0" hideFirstMasterPage="0" border="SHOW_ALL" fill="SHOW_ALL" hideFirstPageNum="0" hideFirstEmptyLine="0" showLineNumber="0"/>
         <hp:pagePr landscape="WIDELY" width="${A4_WIDTH}" height="${A4_HEIGHT}" gutterType="LEFT_ONLY">
-          <hp:margin header="2835" footer="2268" gutter="0" left="${MARGIN_LEFT}" right="${MARGIN_RIGHT}" top="${MARGIN_TOP}" bottom="${MARGIN_BOTTOM}"/>
+          <hp:margin header="2268" footer="1984" gutter="0" left="${MARGIN_LEFT}" right="${MARGIN_RIGHT}" top="${marginTop}" bottom="${marginBottom}"/>
         </hp:pagePr>
       </hp:secPr>
       <hp:ctrl>
@@ -172,21 +179,22 @@ function buildSectionHeaderP(
   </hp:p>`;
 }
 
-/**
- * Builds the student handout `Contents/section0.xml`.
- *
- * ANTI-STIGMA RULE:
- * The title banner and the student identification table (`학년 / 반 / 번호 / 이름`)
- * are 100% identical across Level 1, 2, and 3. Only the tiny 8pt light-gray symbol
- * (`●`, `◐`, `○`) in the footer distinguishes levels for the teacher.
- */
 export function buildStudentWorksheetSectionXml(
   worksheet: AdaptedWorksheetLevel,
   options: {
     commonTitle: string;
     antiStigmaMode: boolean;
+    onePageFit?: boolean;
+    bilingualLang?: BilingualGlossaryLang;
+    bilingualOutputMode?: BilingualOutputMode;
   },
 ): string {
+  const fit = Boolean(options.onePageFit);
+  const inlineBilingual =
+    options.bilingualLang &&
+    options.bilingualLang !== 'none' &&
+    options.bilingualOutputMode === 'inline';
+
   let idCounter = 10;
   const ctx: RichParagraphCtx = {
     nextId: () => idCounter++,
@@ -194,11 +202,9 @@ export function buildStudentWorksheetSectionXml(
   };
 
   const parts: string[] = [];
+  parts.push(buildSectionHeaderP(worksheet.discreteMarker, options.antiStigmaMode, fit, ctx));
 
-  // 1. Section properties + subtle footer marker (8pt light gray)
-  parts.push(buildSectionHeaderP(worksheet.discreteMarker, options.antiStigmaMode, ctx));
-
-  // 2. Identical Anti-Stigma Title Banner (same styling & exact same text across L1/L2/L3)
+  // Identical Anti-Stigma Title Banner
   parts.push(
     buildTableBlockXml(
       [1],
@@ -209,39 +215,39 @@ export function buildStudentWorksheetSectionXml(
             borderFillId: 3,
             charPrId: 1,
             paraPrId: 1,
-            heightHwp: 2600,
-            padX: 340,
-            padY: 260,
+            heightHwp: fit ? 2100 : 2550,
+            padX: 300,
+            padY: fit ? 180 : 240,
           },
         ],
       ],
       ctx,
-      { outMarginTop: 0, outMarginBottom: 120 },
+      { outMarginTop: 0, outMarginBottom: fit ? 80 : 120 },
     ),
   );
 
-  // 3. Identical Student Info Table (학년 / 반 / 번호 / 이름)
+  // Identical Student Info Table
   parts.push(
     buildTableBlockXml(
       [1.1, 1.3, 0.9, 1.1, 0.9, 1.1, 1.0, 2.2],
       [
         [
-          { lines: ['학년'], borderFillId: 8, charPrId: 4, paraPrId: 1, heightHwp: 1450 },
-          { lines: [''], borderFillId: 6, charPrId: 4, paraPrId: 1, heightHwp: 1450 },
-          { lines: ['반'], borderFillId: 8, charPrId: 4, paraPrId: 1, heightHwp: 1450 },
-          { lines: [''], borderFillId: 6, charPrId: 4, paraPrId: 1, heightHwp: 1450 },
-          { lines: ['번호'], borderFillId: 8, charPrId: 4, paraPrId: 1, heightHwp: 1450 },
-          { lines: [''], borderFillId: 6, charPrId: 4, paraPrId: 1, heightHwp: 1450 },
-          { lines: ['이름'], borderFillId: 8, charPrId: 4, paraPrId: 1, heightHwp: 1450 },
-          { lines: [''], borderFillId: 6, charPrId: 4, paraPrId: 1, heightHwp: 1450 },
+          { lines: ['학년'], borderFillId: 8, charPrId: 4, paraPrId: 1, heightHwp: fit ? 1200 : 1450 },
+          { lines: [''], borderFillId: 6, charPrId: 4, paraPrId: 1, heightHwp: fit ? 1200 : 1450 },
+          { lines: ['반'], borderFillId: 8, charPrId: 4, paraPrId: 1, heightHwp: fit ? 1200 : 1450 },
+          { lines: [''], borderFillId: 6, charPrId: 4, paraPrId: 1, heightHwp: fit ? 1200 : 1450 },
+          { lines: ['번호'], borderFillId: 8, charPrId: 4, paraPrId: 1, heightHwp: fit ? 1200 : 1450 },
+          { lines: [''], borderFillId: 6, charPrId: 4, paraPrId: 1, heightHwp: fit ? 1200 : 1450 },
+          { lines: ['이름'], borderFillId: 8, charPrId: 4, paraPrId: 1, heightHwp: fit ? 1200 : 1450 },
+          { lines: [''], borderFillId: 6, charPrId: 4, paraPrId: 1, heightHwp: fit ? 1200 : 1450 },
         ],
       ],
       ctx,
-      { outMarginTop: 40, outMarginBottom: 180 },
+      { outMarginTop: 30, outMarginBottom: fit ? 110 : 180 },
     ),
   );
 
-  // 4. Learning objective line (identical content)
+  // Learning objective
   if (worksheet.learningObjective.trim()) {
     parts.push(
       buildTableBlockXml(
@@ -254,46 +260,56 @@ export function buildStudentWorksheetSectionXml(
               charPrId: 6,
               boldCharPrId: 3,
               paraPrId: 0,
-              heightHwp: 1650,
-              padX: 300,
-              padY: 160,
+              heightHwp: fit ? 1300 : 1600,
+              padX: 260,
+              padY: fit ? 100 : 150,
             },
           ],
         ],
         ctx,
-        { outMarginTop: 40, outMarginBottom: 260 },
+        { outMarginTop: 20, outMarginBottom: fit ? 140 : 240 },
       ),
     );
   }
 
-  // 5. Optional Pale-Yellow Glossary Box (Level 2 & Level 3)
+  // Pale-Yellow Glossary Box (L2 / L3)
   if (worksheet.glossaryBox.length > 0) {
     parts.push(buildRichParagraphXml('핵심 어휘 도우미', 3, 2, 2, ctx));
-    const glossaryRows: TableCellDef[][] = worksheet.glossaryBox.map((g) => [
-      {
-        lines: [g.term],
-        borderFillId: 4,
-        charPrId: 7,
-        paraPrId: 1,
-        heightHwp: worksheet.level === 3 ? 1900 : 1700,
-        padX: 200,
-        padY: 160,
-      },
-      {
-        lines: g.example ? [`${g.easyMeaning}`, `예) ${g.example}`] : [g.easyMeaning],
-        borderFillId: 4,
-        charPrId: 0,
-        boldCharPrId: 3,
-        paraPrId: 0,
-        heightHwp: worksheet.level === 3 ? 1900 : 1700,
-        padX: 280,
-        padY: 160,
-      },
-    ]);
-    parts.push(buildTableBlockXml([1.4, 4.6], glossaryRows, ctx, { outMarginBottom: 260 }));
+    const glossaryRows: TableCellDef[][] = worksheet.glossaryBox.map((g) => {
+      const termLines =
+        inlineBilingual && g.translatedTerm ? [g.term, `(${g.translatedTerm})`] : [g.term];
+      const meaningLines = [g.easyMeaning];
+      if (inlineBilingual && g.translatedMeaning) {
+        meaningLines.push(g.translatedMeaning);
+      } else if (g.example && !fit) {
+        meaningLines.push(`예) ${g.example}`);
+      }
+      return [
+        {
+          lines: termLines,
+          borderFillId: 4,
+          charPrId: 7,
+          paraPrId: 1,
+          heightHwp: fit ? 1300 : worksheet.level === 3 ? 1850 : 1650,
+          padX: 180,
+          padY: fit ? 100 : 150,
+        },
+        {
+          lines: meaningLines,
+          borderFillId: 4,
+          charPrId: 0,
+          boldCharPrId: 3,
+          paraPrId: 0,
+          heightHwp: fit ? 1300 : worksheet.level === 3 ? 1850 : 1650,
+          padX: 240,
+          padY: fit ? 100 : 150,
+        },
+      ];
+    });
+    parts.push(buildTableBlockXml([1.45, 4.55], glossaryRows, ctx, { outMarginBottom: fit ? 140 : 240 }));
   }
 
-  // 6. Passages
+  // Passages + Preserved Tables
   parts.push(buildRichParagraphXml('■ 함께 읽어 보기', 3, 2, 2, ctx));
   for (const passage of worksheet.passages) {
     if (passage.heading) {
@@ -306,11 +322,47 @@ export function buildStudentWorksheetSectionXml(
     for (const para of paragraphs) {
       parts.push(buildRichParagraphXml(para, 0, 0, 3, ctx));
     }
+
+    // Structured comparison/data table preserved as OWPML <hp:tbl>
+    if (passage.table && passage.table.headers.length > 0) {
+      if (passage.table.caption) {
+        parts.push(buildRichParagraphXml(`표) ${passage.table.caption}`, 3, 6, 3, ctx));
+      }
+      const colCnt = passage.table.headers.length;
+      const weights = Array.from({ length: colCnt }, () => 1);
+      const tableRows: TableCellDef[][] = [
+        passage.table.headers.map((h) => ({
+          lines: [h],
+          borderFillId: 8,
+          charPrId: 3,
+          paraPrId: 1,
+          heightHwp: fit ? 1200 : 1450,
+          header: true,
+        })),
+        ...passage.table.rows.map((row) =>
+          Array.from({ length: colCnt }, (_, ci) => ({
+            lines: [row[ci] ?? ''],
+            borderFillId: 2,
+            charPrId: 0,
+            boldCharPrId: 3,
+            paraPrId: ci === 0 ? 1 : 0,
+            heightHwp: fit ? 1250 : 1550,
+          })),
+        ),
+      ];
+      parts.push(buildTableBlockXml(weights, tableRows, ctx, { outMarginTop: 60, outMarginBottom: fit ? 120 : 200 }));
+    }
   }
 
-  // 7. Questions with optional Word Bank Cards & expanded handwriting answer boxes
+  // Questions + Word Bank + Step Hints + Answer Box
   parts.push(buildRichParagraphXml('■ 생각 다지기 활동', 3, 2, 2, ctx));
-  const minAnswerLineHwp = worksheet.level === 3 ? 2100 : worksheet.level === 2 ? 1700 : 1450;
+  const minAnswerLineHwp = fit
+    ? 1100
+    : worksheet.level === 3
+      ? 2000
+      : worksheet.level === 2
+        ? 1650
+        : 1400;
 
   for (const q of worksheet.questions) {
     const promptLines = q.prompt
@@ -324,7 +376,6 @@ export function buildStudentWorksheetSectionXml(
       }
     }
 
-    // Word bank card box (Level 3 scaffolding)
     if (q.wordBank && q.wordBank.length > 0) {
       const chipText = q.wordBank.map((w) => `[  ${w}  ]`).join('    ');
       parts.push(
@@ -337,19 +388,18 @@ export function buildStudentWorksheetSectionXml(
                 borderFillId: 5,
                 charPrId: 8,
                 paraPrId: 1,
-                heightHwp: 2200,
-                padX: 280,
-                padY: 180,
+                heightHwp: fit ? 1650 : 2100,
+                padX: 240,
+                padY: fit ? 110 : 160,
               },
             ],
           ],
           ctx,
-          { outMarginTop: 80, outMarginBottom: 140 },
+          { outMarginTop: 50, outMarginBottom: fit ? 80 : 130 },
         ),
       );
     }
 
-    // Step hints
     if (q.stepHints.length > 0) {
       parts.push(
         buildTableBlockXml(
@@ -361,20 +411,19 @@ export function buildStudentWorksheetSectionXml(
                 borderFillId: 7,
                 charPrId: 6,
                 paraPrId: 0,
-                heightHwp: Math.max(1300, q.stepHints.length * 1150),
-                padX: 240,
-                padY: 140,
+                heightHwp: Math.max(fit ? 1050 : 1250, q.stepHints.length * (fit ? 900 : 1100)),
+                padX: 220,
+                padY: fit ? 90 : 130,
               },
             ],
           ],
           ctx,
-          { outMarginTop: 40, outMarginBottom: 120 },
+          { outMarginTop: 30, outMarginBottom: fit ? 70 : 110 },
         ),
       );
     }
 
-    // Generous handwriting answer box
-    const boxHeight = Math.max(1, q.answerLines) * minAnswerLineHwp;
+    const boxHeight = Math.max(1, fit ? Math.min(2, q.answerLines) : q.answerLines) * minAnswerLineHwp;
     parts.push(
       buildTableBlockXml(
         [1],
@@ -387,13 +436,13 @@ export function buildStudentWorksheetSectionXml(
               paraPrId: 0,
               heightHwp: boxHeight,
               vertAlign: 'TOP',
-              padX: 260,
-              padY: 200,
+              padX: 240,
+              padY: fit ? 120 : 180,
             },
           ],
         ],
         ctx,
-        { outMarginTop: 40, outMarginBottom: 320 },
+        { outMarginTop: 30, outMarginBottom: fit ? 140 : 280 },
       ),
     );
   }
@@ -406,14 +455,83 @@ ${parts.join('\n')}
 }
 
 /**
- * Builds the teacher-only IEP guide `Contents/section0.xml` (bundled inside the ZIP).
+ * Separate KSL bilingual vocabulary card handout `.hwpx` (protects main worksheet anti-stigma parity).
+ */
+export function buildBilingualVocabCardSectionXml(params: {
+  title: string;
+  lang: BilingualGlossaryLang;
+  glossary: GlossaryEntry[];
+}): string {
+  let idCounter = 10;
+  const ctx: RichParagraphCtx = { nextId: () => idCounter++, bodyHeightHwp: 1200 };
+  const langLabel = BILINGUAL_LANG_OPTIONS.find((l) => l.code === params.lang)?.label ?? '다국어';
+
+  const parts: string[] = [];
+  parts.push(buildSectionHeaderP('어휘 카드', false, false, ctx));
+
+  parts.push(
+    buildTableBlockXml(
+      [1],
+      [
+        [
+          {
+            lines: [params.title, `핵심 어휘 도우미 카드 (한국어 · ${langLabel})`],
+            borderFillId: 3,
+            charPrId: 1,
+            paraPrId: 1,
+            heightHwp: 2900,
+          },
+        ],
+      ],
+      ctx,
+      { outMarginBottom: 240 },
+    ),
+  );
+
+  const rows: TableCellDef[][] = [
+    [
+      { lines: ['핵심 용어'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1400, header: true },
+      { lines: [`${langLabel} 번역`], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1400, header: true },
+      { lines: ['쉬운 뜻 · 예문'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1400, header: true },
+    ],
+    ...params.glossary.map((g) => [
+      { lines: [g.term], borderFillId: 4, charPrId: 7, paraPrId: 1, heightHwp: 1900 },
+      {
+        lines: [g.translatedTerm || '-', ...(g.translatedMeaning ? [g.translatedMeaning] : [])],
+        borderFillId: 2,
+        charPrId: 0,
+        paraPrId: 1,
+        heightHwp: 1900,
+      },
+      {
+        lines: [g.easyMeaning, ...(g.example ? [`예) ${g.example}`] : [])],
+        borderFillId: 2,
+        charPrId: 0,
+        boldCharPrId: 3,
+        paraPrId: 0,
+        heightHwp: 1900,
+      },
+    ]),
+  ];
+
+  parts.push(buildTableBlockXml([1.4, 2.0, 3.6], rows, ctx));
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<hs:sec xmlns:ha="http://www.hancom.co.kr/hwpml/2011/app" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hp10="http://www.hancom.co.kr/hwpml/2016/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core" xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head" xmlns:hhs="http://www.hancom.co.kr/hwpml/2011/history" xmlns:hm="http://www.hancom.co.kr/hwpml/2011/master-page">
+${parts.join('\n')}
+</hs:sec>
+`;
+}
+
+/**
+ * Teacher-only IEP guide + Answer Keys + Assessment Rubric + Observation Drafts `.hwpx`.
  */
 export function buildTeacherGuideSectionXml(project: EasyReadProject): string {
   let idCounter = 10;
   const ctx: RichParagraphCtx = { nextId: () => idCounter++, bodyHeightHwp: 1100 };
 
   const parts: string[] = [];
-  parts.push(buildSectionHeaderP('교사용 지도안', false, ctx));
+  parts.push(buildSectionHeaderP('교사용 지도안', false, false, ctx));
 
   parts.push(
     buildTableBlockXml(
@@ -423,7 +541,7 @@ export function buildTeacherGuideSectionXml(project: EasyReadProject): string {
           {
             lines: [
               `[교사용] ${project.diagnosis.documentTitle}`,
-              `통합학급 개별화 지도(IEP) 팁 및 가독성 검증 리포트 · ${project.config.grade} ${project.config.subject}`,
+              `개별화 지도(IEP) 팁 · 정답 · 루브릭 · 관찰 메모 · ${project.config.grade} ${project.config.subject}`,
             ],
             borderFillId: 3,
             charPrId: 1,
@@ -437,7 +555,7 @@ export function buildTeacherGuideSectionXml(project: EasyReadProject): string {
     ),
   );
 
-  // Level marker legend for teacher
+  // Level marker legend
   parts.push(buildRichParagraphXml('■ 낙인 방지 배부 기호 안내 (우측 하단 꼬리말)', 3, 2, 2, ctx));
   parts.push(
     buildTableBlockXml(
@@ -449,50 +567,104 @@ export function buildTeacherGuideSectionXml(project: EasyReadProject): string {
           { lines: ['타이포그래피 · 비계 구성'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
         ],
         [
-          { lines: ['●'], borderFillId: 2, charPrId: 3, paraPrId: 1, heightHwp: 1400 },
-          { lines: ['Level 1 (기본 구조화)'], borderFillId: 2, charPrId: 0, paraPrId: 1, heightHwp: 1400 },
-          { lines: ['11pt · 줄간격 160% · 핵심어 강조'], borderFillId: 2, charPrId: 0, paraPrId: 0, heightHwp: 1400 },
+          { lines: ['●'], borderFillId: 2, charPrId: 3, paraPrId: 1, heightHwp: 1350 },
+          { lines: ['Level 1 (기본 구조화)'], borderFillId: 2, charPrId: 0, paraPrId: 1, heightHwp: 1350 },
+          { lines: ['11pt · 줄간격 160% · 핵심어 강조'], borderFillId: 2, charPrId: 0, paraPrId: 0, heightHwp: 1350 },
         ],
         [
-          { lines: ['◐'], borderFillId: 2, charPrId: 3, paraPrId: 1, heightHwp: 1400 },
-          { lines: ['Level 2 (쉬운 읽기)'], borderFillId: 2, charPrId: 0, paraPrId: 1, heightHwp: 1400 },
-          { lines: ['13pt · 줄간격 185% · 어휘 도우미 상자'], borderFillId: 2, charPrId: 0, paraPrId: 0, heightHwp: 1400 },
+          { lines: ['◐'], borderFillId: 2, charPrId: 3, paraPrId: 1, heightHwp: 1350 },
+          { lines: ['Level 2 (쉬운 읽기)'], borderFillId: 2, charPrId: 0, paraPrId: 1, heightHwp: 1350 },
+          { lines: ['13pt · 줄간격 185% · 어휘 도우미 상자'], borderFillId: 2, charPrId: 0, paraPrId: 0, heightHwp: 1350 },
         ],
         [
-          { lines: ['○'], borderFillId: 2, charPrId: 3, paraPrId: 1, heightHwp: 1400 },
-          { lines: ['Level 3 (기초 힌트형)'], borderFillId: 2, charPrId: 0, paraPrId: 1, heightHwp: 1400 },
-          { lines: ['14pt · 줄간격 200% · 보기 카드 + 2단계 힌트'], borderFillId: 2, charPrId: 0, paraPrId: 0, heightHwp: 1400 },
+          { lines: ['○'], borderFillId: 2, charPrId: 3, paraPrId: 1, heightHwp: 1350 },
+          { lines: ['Level 3 (기초 힌트형)'], borderFillId: 2, charPrId: 0, paraPrId: 1, heightHwp: 1350 },
+          { lines: ['14pt · 줄간격 200% · 보기 카드 + 2단계 힌트'], borderFillId: 2, charPrId: 0, paraPrId: 0, heightHwp: 1350 },
         ],
       ],
       ctx,
-      { outMarginBottom: 240 },
+      { outMarginBottom: 220 },
     ),
   );
 
-  // Readability summary table
+  // Readability summary table (with connector density)
   const { source, levels } = project.readability;
   parts.push(buildRichParagraphXml('■ 가독성 정량 개선 지표', 3, 2, 2, ctx));
   parts.push(
     buildTableBlockXml(
-      [1.4, 1.5, 1.5, 1.6],
+      [1.2, 1.3, 1.4, 1.3, 1.4],
       [
         [
           { lines: ['구분'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
-          { lines: ['평균 어절/문장'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
-          { lines: ['긴 문장(20어절+)'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
-          { lines: ['핵심 용어 보존율'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
+          { lines: ['평균 어절'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
+          { lines: ['긴 문장(20+)'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
+          { lines: ['복문 접속어'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
+          { lines: ['핵심어 보존'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
         ],
         ...[source, levels[1], levels[2], levels[3]].map((m) => [
-          { lines: [m.label], borderFillId: 2, charPrId: 3, paraPrId: 1, heightHwp: 1350 },
-          { lines: [`${m.avgWordsPerSentence}어절`], borderFillId: 2, charPrId: 0, paraPrId: 1, heightHwp: 1350 },
-          { lines: [`${m.longSentenceCount}개 (${m.longSentenceRatioPct}%)`], borderFillId: 2, charPrId: 0, paraPrId: 1, heightHwp: 1350 },
-          { lines: [`${m.preservedTermRatePct}% (${m.preservedTermsFound}/${m.preservedTermsTotal})`], borderFillId: 2, charPrId: 0, paraPrId: 1, heightHwp: 1350 },
+          { lines: [m.label], borderFillId: 2, charPrId: 3, paraPrId: 1, heightHwp: 1300 },
+          { lines: [`${m.avgWordsPerSentence}어절`], borderFillId: 2, charPrId: 0, paraPrId: 1, heightHwp: 1300 },
+          { lines: [`${m.longSentenceCount}개 (${m.longSentenceRatioPct}%)`], borderFillId: 2, charPrId: 0, paraPrId: 1, heightHwp: 1300 },
+          { lines: [`${m.connectorCount}회`], borderFillId: 2, charPrId: 0, paraPrId: 1, heightHwp: 1300 },
+          { lines: [`${m.preservedTermRatePct}%`], borderFillId: 2, charPrId: 0, paraPrId: 1, heightHwp: 1300 },
         ]),
       ],
       ctx,
-      { outMarginBottom: 240 },
+      { outMarginBottom: 220 },
     ),
   );
+
+  // Answer Keys (Phase B)
+  if (project.teacherGuide.answerKeys && project.teacherGuide.answerKeys.length > 0) {
+    parts.push(buildRichParagraphXml('■ 단계별 모범 답안 (교사용)', 3, 2, 2, ctx));
+    parts.push(
+      buildTableBlockXml(
+        [0.7, 2.1, 2.1, 2.1],
+        [
+          [
+            { lines: ['문항'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
+            { lines: ['● Level 1'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
+            { lines: ['◐ Level 2'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
+            { lines: ['○ Level 3'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
+          ],
+          ...project.teacherGuide.answerKeys.map((ak) => [
+            { lines: [ak.no], borderFillId: 2, charPrId: 3, paraPrId: 1, heightHwp: 1600 },
+            { lines: [ak.level1Answer], borderFillId: 2, charPrId: 0, paraPrId: 0, heightHwp: 1600 },
+            { lines: [ak.level2Answer], borderFillId: 2, charPrId: 0, paraPrId: 0, heightHwp: 1600 },
+            { lines: [ak.level3Answer], borderFillId: 2, charPrId: 0, paraPrId: 0, heightHwp: 1600 },
+          ]),
+        ],
+        ctx,
+        { outMarginBottom: 220 },
+      ),
+    );
+  }
+
+  // Rubric Table (Phase B)
+  if (project.teacherGuide.rubricRows && project.teacherGuide.rubricRows.length > 0) {
+    parts.push(buildRichParagraphXml('■ 과정중심평가 루브릭', 3, 2, 2, ctx));
+    parts.push(
+      buildTableBlockXml(
+        [1.5, 1.8, 1.8, 1.8],
+        [
+          [
+            { lines: ['평가 요소'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
+            { lines: ['잘함 (상)'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
+            { lines: ['보통 (중)'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
+            { lines: ['노력 요함 (지원)'], borderFillId: 8, charPrId: 3, paraPrId: 1, heightHwp: 1300, header: true },
+          ],
+          ...project.teacherGuide.rubricRows.map((rb) => [
+            { lines: [rb.criterion], borderFillId: 2, charPrId: 3, paraPrId: 1, heightHwp: 1600 },
+            { lines: [rb.high], borderFillId: 2, charPrId: 0, paraPrId: 0, heightHwp: 1600 },
+            { lines: [rb.mid], borderFillId: 2, charPrId: 0, paraPrId: 0, heightHwp: 1600 },
+            { lines: [rb.support], borderFillId: 2, charPrId: 0, paraPrId: 0, heightHwp: 1600 },
+          ]),
+        ],
+        ctx,
+        { outMarginBottom: 220 },
+      ),
+    );
+  }
 
   // Teacher tips
   parts.push(buildRichParagraphXml('■ 수업 전 1분 준비 팁', 3, 2, 2, ctx));
@@ -510,6 +682,13 @@ export function buildTeacherGuideSectionXml(project: EasyReadProject): string {
     parts.push(buildRichParagraphXml(`• ${cp}`, 0, 0, 3, ctx));
   }
 
+  if (project.teacherGuide.observationDrafts && project.teacherGuide.observationDrafts.length > 0) {
+    parts.push(buildRichParagraphXml('■ 세특 / 과정중심평가 관찰 메모 초안', 3, 2, 2, ctx));
+    for (const draft of project.teacherGuide.observationDrafts) {
+      parts.push(buildRichParagraphXml(`• ${draft}`, 0, 0, 3, ctx));
+    }
+  }
+
   if (project.teacherGuide.verificationSummary) {
     parts.push(buildRichParagraphXml('■ 가독성 검산 요약', 3, 2, 2, ctx));
     parts.push(
@@ -522,9 +701,9 @@ export function buildTeacherGuideSectionXml(project: EasyReadProject): string {
               borderFillId: 7,
               charPrId: 6,
               paraPrId: 0,
-              heightHwp: 2000,
-              padX: 280,
-              padY: 180,
+              heightHwp: 1850,
+              padX: 260,
+              padY: 160,
             },
           ],
         ],

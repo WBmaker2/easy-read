@@ -1,4 +1,8 @@
 import {
+  rawAdaptedLevelSchema,
+  singleLevelFixJsonSchema,
+  singleQuestionRegenJsonSchema,
+  singleQuestionRegenSchema,
   sourceDiagnosisJsonSchema,
   sourceDiagnosisSchema,
   teacherIepGuideJsonSchema,
@@ -7,15 +11,18 @@ import {
   threeLevelWorksheetsJsonSchema,
 } from '../../schemas/easyReadSchemas';
 import {
-  FORBIDDEN_STIGMA_WORDS,
+  BILINGUAL_LANG_OPTIONS,
   LEVEL_MARKER_MAP,
+  type AdaptedQuestion,
   type AdaptedWorksheetLevel,
   type EasyReadProject,
   type PipelineConfig,
+  type SourceDiagnosis,
   type SourceInputPayload,
   type WorksheetLevelNumber,
 } from '../../types/easyRead';
 import { compareReadability } from '../metrics/readabilityMetrics';
+import { auditAndSanitizeWorksheet, cleanStigmaText } from '../quality/antiStigmaGuard';
 import {
   createGeminiClient,
   DEFAULT_GEMINI_MODEL,
@@ -23,7 +30,7 @@ import {
   type GeminiInputBlock,
 } from './geminiClient';
 
-export type PipelineStageId = 'stage1' | 'stage2' | 'stage3' | 'done';
+export type PipelineStageId = 'stage1' | 'stage2' | 'stage2_fix' | 'stage3' | 'done';
 
 export interface PipelineProgress {
   stage: PipelineStageId;
@@ -32,17 +39,8 @@ export interface PipelineProgress {
   detail?: string;
 }
 
-/** Ensures no stigma words sneak into student-facing titles or headings. */
 export function stripStigmaLabels(text: string): string {
-  let cleaned = text;
-  for (const word of FORBIDDEN_STIGMA_WORDS) {
-    cleaned = cleaned.split(word).join('');
-  }
-  return cleaned
-    .replace(/\(\s*\)/g, '')
-    .replace(/\[\s*\]/g, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
+  return cleanStigmaText(text).text;
 }
 
 function buildSourceInputBlocks(
@@ -57,12 +55,23 @@ function buildSourceInputBlocks(
       data: payload.base64Data,
       mime_type: 'application/pdf',
     });
-  } else if (payload.kind === 'image' && payload.base64Data) {
-    blocks.push({
-      type: 'image',
-      data: payload.base64Data,
-      mime_type: payload.mimeType || 'image/jpeg',
-    });
+  } else if (payload.kind === 'image') {
+    if (payload.images && payload.images.length > 0) {
+      payload.images.forEach((img, idx) => {
+        blocks.push({ type: 'text', text: `[첨부 학습지 페이지 ${idx + 1}/${payload.images!.length}]` });
+        blocks.push({
+          type: 'image',
+          data: img.base64Data,
+          mime_type: img.mimeType || 'image/jpeg',
+        });
+      });
+    } else if (payload.base64Data) {
+      blocks.push({
+        type: 'image',
+        data: payload.base64Data,
+        mime_type: payload.mimeType || 'image/jpeg',
+      });
+    }
   } else {
     blocks.push({
       type: 'text',
@@ -78,8 +87,20 @@ function normalizeWorksheetLevel(
   commonTitle: string,
   learningObjective: string,
   raw: {
-    glossaryBox: Array<{ term: string; easyMeaning: string; example: string }>;
-    passages: Array<{ id?: string; heading?: string; text: string; boldKeywords: string[] }>;
+    glossaryBox: Array<{
+      term: string;
+      easyMeaning: string;
+      example: string;
+      translatedTerm?: string;
+      translatedMeaning?: string;
+    }>;
+    passages: Array<{
+      id?: string;
+      heading?: string;
+      text: string;
+      boldKeywords: string[];
+      table?: { caption?: string; headers: string[]; rows: string[][] };
+    }>;
     questions: Array<{
       id?: string;
       no: string;
@@ -95,7 +116,7 @@ function normalizeWorksheetLevel(
     level === 1 ? 11 : level === 2 ? 13 : largeFont14pt ? 14 : 13;
   const lineSpacingPct: 160 | 185 | 200 = level === 1 ? 160 : level === 2 ? 185 : 200;
 
-  return {
+  const built: AdaptedWorksheetLevel = {
     level,
     discreteMarker: LEVEL_MARKER_MAP[level],
     documentTitle: commonTitle,
@@ -105,9 +126,10 @@ function normalizeWorksheetLevel(
     glossaryBox: level === 1 ? [] : raw.glossaryBox.map((g) => ({ ...g })),
     passages: raw.passages.map((p, idx) => ({
       id: p.id || `l${level}-p${idx + 1}`,
-      heading: p.heading ? stripStigmaLabels(p.heading) : undefined,
+      heading: p.heading,
       text: p.text.trim(),
       boldKeywords: p.boldKeywords,
+      table: p.table && p.table.headers.length > 0 ? p.table : undefined,
     })),
     questions: raw.questions.map((q, idx) => ({
       id: q.id || `l${level}-q${idx + 1}`,
@@ -118,6 +140,8 @@ function normalizeWorksheetLevel(
       answerLines: q.answerLines || (level === 3 ? 3 : 2),
     })),
   };
+
+  return auditAndSanitizeWorksheet(built, commonTitle).cleanWorksheet;
 }
 
 export interface RunEasyReadPipelineParams {
@@ -125,15 +149,20 @@ export interface RunEasyReadPipelineParams {
   model?: string;
   source: SourceInputPayload;
   config: PipelineConfig;
+  /** Optional cached Stage 1 diagnosis to resume Stage 2/3 without re-calling Stage 1 after 429 */
+  cachedDiagnosis?: SourceDiagnosis;
+  onDiagnosisComplete?: (diagnosis: SourceDiagnosis) => void;
   signal?: AbortSignal;
   onProgress?: (progress: PipelineProgress) => void;
 }
 
 /**
- * Full 3-stage `gemini-3.5-flash-lite` pipeline:
- * - Stage 1 (thinking: minimal): Document/Image/Text parsing & readability bottleneck diagnosis
- * - Stage 2 (thinking: medium): Simultaneous anti-stigma Level 1 / Level 2 / Level 3 generation
- * - Stage 3 (thinking: medium + code_execution): Quantitative verification & teacher IEP guide
+ * Full 3-stage `gemini-3.5-flash-lite` pipeline with:
+ * - Stage 1 checkpoint resume support
+ * - Multi-page image input
+ * - Table preservation & KSL bilingual glossary support
+ * - Automatic retry guard if any curriculum preservedTerm is dropped
+ * - Stage 3 Python code_execution verification + Answer Keys + Rubric + Observation Drafts
  */
 export async function runEasyReadPipeline(
   params: RunEasyReadPipelineParams,
@@ -143,57 +172,78 @@ export async function runEasyReadPipeline(
     model = DEFAULT_GEMINI_MODEL,
     source,
     config,
+    cachedDiagnosis,
+    onDiagnosisComplete,
     signal,
     onProgress,
   } = params;
 
   const client = createGeminiClient(apiKey);
 
-  // Stage 1: Diagnosis
-  onProgress?.({
-    stage: 'stage1',
-    percent: 18,
-    label: 'Stage 1 · 원문 구조 및 난이도 병목 진단 중',
-    detail: '성취기준 핵심 용어, 어려운 한자어, 20어절 이상 긴 복문을 추출합니다.',
-  });
+  // Stage 1: Diagnosis (skipped if resumed from checkpoint)
+  let diagnosis: SourceDiagnosis;
+  if (cachedDiagnosis) {
+    diagnosis = cachedDiagnosis;
+    onProgress?.({
+      stage: 'stage1',
+      percent: 32,
+      label: 'Stage 1 · 이전 진단 체크포인트에서 이어하기',
+      detail: `핵심 용어 ${diagnosis.preservedTerms.length}개 진단 결과 재사용`,
+    });
+  } else {
+    onProgress?.({
+      stage: 'stage1',
+      percent: 16,
+      label: 'Stage 1 · 원문 구조 및 난이도 병목 진단 중',
+      detail: '성취기준 핵심 용어, 어려운 한자어, 20어절 이상 긴 복문을 추출합니다.',
+    });
 
-  const stage1Prompt = `교과/학년: ${config.subject} (${config.grade})
+    const stage1Prompt = `교과/학년: ${config.subject} (${config.grade})
 교사 요청 메모: ${config.teacherNote.trim() || '없음'}
 
-첨부된 원본 수업 자료(학습지/지문)를 분석해 JSON으로 추출해줘.
+첨부된 원본 수업 자료(학습지/지문 — 여러 장이면 순서대로 합쳐서)를 분석해 JSON으로 추출해줘.
 1. documentTitle: 원본 활동지/지문 제목 (학생에게 보여줄 중립적이고 자연스러운 제목)
 2. learningObjective: 이 학습지의 핵심 학습 목표 1문장
 3. preservedTerms: 성취기준과 직결되어 절대 삭제하면 안 되는 교과 핵심 용어 목록 (3~8개)
-4. passages: 원본 지문 문단 배열 (수학 수식은 가능하면 $...$ LaTeX로 표기)
+4. passages: 원본 지문 문단 배열 (표가 있다면 마크다운 표 | 열1 | 열2 | 형식으로 보존, 수식은 $...$ LaTeX)
 5. questions: 문항 배열 (번호, 발문, 조건, 표/자료 포함 여부)
-6. difficultTerms: 느린학습자·기초학력 학생에게 어려운 한자어·추상어·전문어 목록 (각각 reason, easySuggestion 포함)
-7. longSentences: 20어절 이상이거나 수식어가 겹쳐 읽기 부담이 큰 긴 복문 목록`;
+6. difficultTerms: 느린학습자·기초학력 학생에게 어려운 한자어·추상어·전문어 목록 (reason, easySuggestion 포함)
+7. longSentences: 20어절 이상이거나 수식어가 겹친 긴 복문 목록`;
 
-  const stage1Result = await runStructuredInteractionWithMeta({
-    client,
-    model,
-    input: buildSourceInputBlocks(source, stage1Prompt),
-    systemInstruction:
-      '당신은 한국 초·중·고 통합학급 및 기초학력·느린학습자 문해력 전문가입니다. 원본 학습지의 성취기준 핵심 용어와 읽기 난이도 병목을 정확하게 진단하세요.',
-    jsonSchema: sourceDiagnosisJsonSchema,
-    zodSchema: sourceDiagnosisSchema,
-    thinkingLevel: 'minimal',
-    signal,
-    onStatus: (detail) =>
-      onProgress?.({
-        stage: 'stage1',
-        percent: 24,
-        label: 'Stage 1 · 원문 구조 및 난이도 병목 진단 중',
-        detail,
-      }),
-  });
+    const stage1Result = await runStructuredInteractionWithMeta({
+      client,
+      model,
+      input: buildSourceInputBlocks(source, stage1Prompt),
+      systemInstruction:
+        '당신은 한국 초·중·고 통합학급 및 기초학력·느린학습자 문해력 전문가입니다. 원본 학습지의 성취기준 핵심 용어, 표 구조, 읽기 난이도 병목을 정확하게 진단하세요.',
+      jsonSchema: sourceDiagnosisJsonSchema,
+      zodSchema: sourceDiagnosisSchema,
+      thinkingLevel: 'minimal',
+      signal,
+      onStatus: (detail) =>
+        onProgress?.({
+          stage: 'stage1',
+          percent: 24,
+          label: 'Stage 1 · 원문 구조 및 난이도 병목 진단 중',
+          detail,
+        }),
+    });
 
-  const diagnosis = stage1Result.data;
+    diagnosis = stage1Result.data;
+    onDiagnosisComplete?.(diagnosis);
+  }
 
   // Stage 2: Simultaneous 3-level generation
+  const bilingualLang = config.supportProfile.bilingualGlossaryLang;
+  const bilingualMeta = BILINGUAL_LANG_OPTIONS.find((l) => l.code === bilingualLang);
+  const bilingualInstruction =
+    bilingualLang !== 'none'
+      ? `\n[다문화(KSL) 어휘 도우미 병기 규칙]\n- Level 2 및 Level 3의 glossaryBox 각 항목마다 translatedTerm(${bilingualMeta?.label} 번역 용어)와 translatedMeaning(${bilingualMeta?.label} 짧은 뜻풀이)을 반드시 채울 것.`
+      : '';
+
   onProgress?.({
     stage: 'stage2',
-    percent: 52,
+    percent: 48,
     label: 'Stage 2 · 낙인 방지 3단계 활동지 동시 변환 중',
     detail: 'Level 1(기본) · Level 2(쉬운 읽기) · Level 3(기초 힌트형)을 생성합니다.',
   });
@@ -207,35 +257,35 @@ ${JSON.stringify(diagnosis, null, 2)}
 
 아래 규칙을 엄격히 지켜 동일한 학습 목표를 공유하는 3단계 활동지를 JSON으로 생성해줘.
 
-[공통 규칙 — 낙인 방지 & 성취기준 보존]
-- documentTitle은 원본과 똑같이 유지하고, 3개 레벨 모두에 "기초반", "쉬운 버전", "느린학습자용", "저수준", "보충반" 같은 표현을 절대 넣지 말 것.
+[공통 규칙 — 낙인 방지 & 성취기준 보존 & 표 유지]
+- documentTitle은 원본과 똑같이 유지하고, 제목·목표·어휘상자·본문·문항·보기·힌트 어디에도 "기초반", "쉬운 버전", "느린학습자용", "저수준", "보충반" 같은 표현을 절대 넣지 말 것.
 - preservedTerms(${diagnosis.preservedTerms.join(', ')})는 3개 레벨 모두에서 절대 삭제하지 말고 반드시 포함할 것.
+- 원본에 비교표/자료표가 있다면 문단 객체의 table({ caption, headers, rows }) 필드로 구조화해 유지할 것. Level 3에서는 표의 핵심 칸 중 1~2개를 (      ) 빈칸으로 비계화 가능.
 - 핵심어는 boldKeywords 배열과 본문 내 **강조** 표기로 선명하게 표시할 것.
 - 수학·과학 수식이 있다면 $...$ LaTeX 문법을 그대로 유지할 것.
+${bilingualInstruction}
 
 [Level 1 — 기본 구조화]
-- 원문 어휘를 유지하고 긴 문단만 읽기 쉽게 분리, 핵심어 **강조**.
-- glossaryBox는 빈 배열([]).
-- 문항 번호와 발문을 깔끔하게 정리하고 stepHints는 꼭 필요한 경우에만 0~1개.
+- 원문 어휘 유지, 문단 분리 및 핵심어 **강조**, glossaryBox는 빈 배열([]).
 
 [Level 2 — 쉬운 읽기 (Easy Read)]
-- 어려운 한자어·추상어를 일상 쉬운 한국어로 풀어서 작성. preservedTerms는 유지하되 옆에 쉬운 괄호 풀이를 붙일 것(예: 광합성(식물이 빛으로 양분을 만드는 일)).
-- ${config.supportProfile.oneSentenceOneIdea ? '반드시 1문장 1정보 원칙을 적용해 모든 문장을 12~15어절 이하의 짧은 단문으로 나눌 것.' : '문장 구조를 단순하게 다듬을 것.'}
-- ${config.supportProfile.includeGlossaryBox ? '핵심 어휘 도우미 상자(glossaryBox)에 preservedTerms 및 어려운 용어 3~6개를 term, easyMeaning(쉬운 말 풀이), example(짧은 예문)으로 정리할 것.' : 'glossaryBox는 빈 배열([]).'}
-- 각 문항에는 '생각 열기 힌트' 1줄을 stepHints에 추가할 것.
+- 어려운 한자어·추상어를 일상 쉬운 한국어로 풀고, preservedTerms 옆에 쉬운 괄호 풀이 추가.
+- ${config.supportProfile.oneSentenceOneIdea ? '1문장 1정보 원칙: 모든 문장을 12~15어절 이하의 짧은 단문으로 나눌 것.' : '문장 구조를 단순하게 다듬을 것.'}
+- ${config.supportProfile.includeGlossaryBox ? 'glossaryBox에 핵심 용어 3~6개를 term, easyMeaning, example로 정리.' : 'glossaryBox는 빈 배열([]).'}
+- 각 문항 stepHints에 '생각 열기 힌트' 1줄 추가.
 
 [Level 3 — 기초 힌트형 (비계 지원)]
-- Level 2의 쉬운 단문을 바탕으로 더 명료하고 짧은 문장(10~13어절 이하)으로 정리.
-- glossaryBox를 포함하고 예문을 학생 일상 경험과 가깝게 작성.
-- ${config.supportProfile.includeWordBank ? "서술형/핵심 개념 문항에 반드시 '보기 카드'(wordBank: 정답과 매력적 오답을 섞은 3~5개 단어)를 제공해 빈칸 채우기 또는 골라 쓰기로 비계화할 것." : '필요한 문항에만 간단한 보기를 제공할 것.'}
-- 모든 문항의 stepHints에 '1단계: 먼저 찾기 → 2단계: 한 문장으로 쓰기' 같은 2단계 쪼개기 질문 비계를 제공하고, answerLines를 2~4로 넉넉히 설정할 것.`;
+- 10~13어절 이하의 매우 명료한 단문.
+- glossaryBox 포함(일상 예문).
+- ${config.supportProfile.includeWordBank ? '서술형/핵심 개념 문항에 wordBank(보기 카드 3~5개) + 빈칸 채우기 비계 제공.' : '필요한 문항에만 간단한 보기 제공.'}
+- 모든 문항 stepHints에 '1단계 → 2단계' 쪼개기 질문 비계 제공, answerLines는 2~4.`;
 
   const stage2Result = await runStructuredInteractionWithMeta({
     client,
     model,
     input: stage2Prompt,
     systemInstruction:
-      '당신은 유니버설 학습 설계(UDL)와 한국어 쉬운 읽기(Easy-Read) 자료 개발 전문가입니다. 학생의 자존감을 보호하는 낙인 방지 원칙과 교과 성취기준 보존 원칙을 철저히 지켜 3단계 활동지를 작성하세요.',
+      '당신은 유니버설 학습 설계(UDL)와 한국어 쉬운 읽기(Easy-Read) 자료 개발 전문가입니다. 낙인 방지 원칙, 성취기준 보존 원칙, 표 구조 보존 원칙을 철저히 지키세요.',
     jsonSchema: threeLevelWorksheetsJsonSchema,
     zodSchema: threeLevelGenerationSchema,
     thinkingLevel: 'medium',
@@ -243,7 +293,7 @@ ${JSON.stringify(diagnosis, null, 2)}
     onStatus: (detail) =>
       onProgress?.({
         stage: 'stage2',
-        percent: 62,
+        percent: 58,
         label: 'Stage 2 · 낙인 방지 3단계 활동지 동시 변환 중',
         detail,
       }),
@@ -252,76 +302,104 @@ ${JSON.stringify(diagnosis, null, 2)}
   const rawLevels = stage2Result.data;
   const safeTitle =
     stripStigmaLabels(rawLevels.documentTitle) || stripStigmaLabels(diagnosis.documentTitle);
-  const safeObjective = rawLevels.learningObjective || diagnosis.learningObjective;
+  const safeObjective = stripStigmaLabels(rawLevels.learningObjective || diagnosis.learningObjective);
 
   const worksheets: Record<WorksheetLevelNumber, AdaptedWorksheetLevel> = {
-    1: normalizeWorksheetLevel(
-      1,
-      safeTitle,
-      safeObjective,
-      rawLevels.level1,
-      config.supportProfile.largeFont14pt,
-    ),
-    2: normalizeWorksheetLevel(
-      2,
-      safeTitle,
-      safeObjective,
-      rawLevels.level2,
-      config.supportProfile.largeFont14pt,
-    ),
-    3: normalizeWorksheetLevel(
-      3,
-      safeTitle,
-      safeObjective,
-      rawLevels.level3,
-      config.supportProfile.largeFont14pt,
-    ),
+    1: normalizeWorksheetLevel(1, safeTitle, safeObjective, rawLevels.level1, config.supportProfile.largeFont14pt),
+    2: normalizeWorksheetLevel(2, safeTitle, safeObjective, rawLevels.level2, config.supportProfile.largeFont14pt),
+    3: normalizeWorksheetLevel(3, safeTitle, safeObjective, rawLevels.level3, config.supportProfile.largeFont14pt),
   };
 
-  // Local deterministic readability metrics
+  // Automatic Retry Guard if any preservedTerm was accidentally dropped
   const sourceRawText =
     source.rawText.trim() ||
     [...diagnosis.passages, ...diagnosis.questions.map((q) => q.prompt)].join('\n');
-  const readability = compareReadability(diagnosis, sourceRawText, worksheets);
+  let readability = compareReadability(diagnosis, sourceRawText, worksheets);
 
-  // Stage 3: Quantitative cross-check via Code Execution + Teacher IEP Guide
+  for (const lvl of [1, 2, 3] as WorksheetLevelNumber[]) {
+    const missing = readability.levels[lvl].missingPreservedTerms;
+    if (missing.length === 0) continue;
+
+    onProgress?.({
+      stage: 'stage2_fix',
+      percent: 68 + lvl * 2,
+      label: `핵심 용어 자동 보정 중 (Level ${lvl})`,
+      detail: `누락된 성취기준 용어(${missing.join(', ')})를 자연스럽게 복원합니다.`,
+    });
+
+    try {
+      const fixRes = await runStructuredInteractionWithMeta({
+        client,
+        model,
+        input: `아래 Level ${lvl} 활동지 JSON에서 누락된 필수 성취기준 용어 [${missing.join(', ')}]를 학습 목표를 해치지 않도록 본문 또는 어휘 도우미 상자에 자연스럽게 포함시켜 전체 레벨 JSON을 반환해줘. 나머지 문장 길이와 낙인 방지 규칙은 그대로 유지해.\n\n${JSON.stringify(
+          {
+            glossaryBox: worksheets[lvl].glossaryBox,
+            passages: worksheets[lvl].passages,
+            questions: worksheets[lvl].questions,
+          },
+        )}`,
+        jsonSchema: singleLevelFixJsonSchema,
+        zodSchema: rawAdaptedLevelSchema,
+        thinkingLevel: 'low',
+        signal,
+      });
+      worksheets[lvl] = normalizeWorksheetLevel(
+        lvl,
+        safeTitle,
+        safeObjective,
+        fixRes.data,
+        config.supportProfile.largeFont14pt,
+      );
+    } catch {
+      // Non-fatal: keep original level and expose honest preservation metric
+    }
+  }
+
+  readability = compareReadability(diagnosis, sourceRawText, worksheets);
+
+  // Stage 3: Code Execution cross-check + IEP Tips + Answer Keys + Rubric + Observation Drafts
   onProgress?.({
     stage: 'stage3',
-    percent: 84,
-    label: 'Stage 3 · 가독성 정량 검산 & 교사 IEP 지도 팁 생성 중',
-    detail: 'Python Code Execution으로 문장 길이·보존율을 검산하고 구두 발문 카드를 만듭니다.',
+    percent: 82,
+    label: 'Stage 3 · 가독성 검산 & 교사용 정답·루브릭·IEP 팁 생성 중',
+    detail: 'Python Code Execution으로 수치를 검산하고 정답표·루브릭·관찰 메모 초안을 만듭니다.',
   });
 
-  const stage3Prompt = `원문 및 3단계 변환 결과의 가독성 지표를 Python Code Execution으로 직접 계산·교차 검산하고, 통합학급 교사가 수업 중 1분 만에 활용할 수 있는 개별화 지도(IEP) 팁을 JSON으로 작성해줘.
+  const stage3Prompt = `원문 및 3단계 변환 결과의 가독성 지표를 Python Code Execution으로 검산하고, 교사용 종합 지도 자료를 JSON으로 작성해줘.
 
 [교과/학년]: ${config.subject} (${config.grade})
 [보존 필수 핵심 용어]: ${JSON.stringify(diagnosis.preservedTerms)}
-[로컬 예비 계측 결과]: ${JSON.stringify({
+[로컬 계측]: ${JSON.stringify({
     sourceAvgWords: readability.source.avgWordsPerSentence,
-    l1AvgWords: readability.levels[1].avgWordsPerSentence,
     l2AvgWords: readability.levels[2].avgWordsPerSentence,
     l3AvgWords: readability.levels[3].avgWordsPerSentence,
+    l2ConnectorCount: readability.levels[2].connectorCount,
     l2PreservedRatePct: readability.levels[2].preservedTermRatePct,
-    l3PreservedRatePct: readability.levels[3].preservedTermRatePct,
   })}
 
+[Level 1 문항]: ${JSON.stringify(worksheets[1].questions)}
+[Level 2 문항]: ${JSON.stringify(worksheets[2].questions)}
+[Level 3 문항]: ${JSON.stringify(worksheets[3].questions)}
 [원문 지문]: ${diagnosis.passages.join(' ')}
 [Level 2 지문]: ${worksheets[2].passages.map((p) => p.text).join(' ')}
 [Level 3 지문]: ${worksheets[3].passages.map((p) => p.text).join(' ')}
 
 1. Python으로 원문·Level 2·Level 3의 문장 수, 평균 어절 수, 20어절 이상 긴 문장 수, 핵심 용어 포함 여부를 실제 계산해 확인해줘.
-2. oneMinutePrepTips: 배부 시 낙인 방지 미세 기호(●/◐/○) 활용법 포함 3~4개.
-3. oralScaffoldingPrompts: 교사가 학생 책상 곁에서 바로 물어볼 수 있는 따뜻한 구두 발문 4개.
-4. checkPoints: 성취기준 도달 여부를 확인하는 수준별 관찰 포인트 3~4개.
-5. recommendedFontSizePt: 읽기 약자 지원 권장 글꼴 크기 (보통 13 또는 14).
-6. verificationSummary: 검산 결과를 2~3문장으로 명료하게 요약.`;
+2. oneMinutePrepTips: 배부 시 미세 기호(●/◐/○) 활용법 포함 3~4개.
+3. oralScaffoldingPrompts: 학생 책상 곁 구두 발문 4개.
+4. checkPoints: 수준별 관찰 포인트 3개.
+5. recommendedFontSizePt: 권장 글꼴 크기(13 또는 14).
+6. verificationSummary: 검산 결과 2~3문장 요약.
+7. answerKeys: 각 문항 번호별 level1Answer, level2Answer, level3Answer 모범 답안.
+8. rubricRows: 과정중심평가 루브릭 2~3행 (criterion, high, mid, support).
+9. observationDrafts: 생활기록부·과정중심평가용 긍정적 관찰 메모 초안 2~3문장.`;
 
   const stage3Result = await runStructuredInteractionWithMeta({
     client,
     model,
     input: stage3Prompt,
     systemInstruction:
-      '당신은 통합학급 특수교사·기초학력 코칭 전문가이자 교육 데이터 분석가입니다. 반드시 Python 코드 실행으로 문장 길이와 핵심 용어 포함 여부를 검산하고, 현장 교사가 바로 쓸 수 있는 따뜻한 지도 팁을 반환하세요.',
+      '당신은 통합학급 특수교사·과정중심평가 전문가이자 교육 데이터 분석가입니다. Python 코드 실행으로 수치를 검산하고, 교사가 바로 복사해 쓸 수 있는 정확한 정답표·루브릭·관찰 메모를 반환하세요.',
     jsonSchema: teacherIepGuideJsonSchema,
     zodSchema: teacherIepGuideSchema,
     thinkingLevel: 'medium',
@@ -331,7 +409,7 @@ ${JSON.stringify(diagnosis, null, 2)}
       onProgress?.({
         stage: 'stage3',
         percent: 90,
-        label: 'Stage 3 · 가독성 정량 검산 & 교사 IEP 지도 팁 생성 중',
+        label: 'Stage 3 · 가독성 검산 & 교사용 정답·루브릭·IEP 팁 생성 중',
         detail,
       }),
   });
@@ -362,4 +440,48 @@ ${JSON.stringify(diagnosis, null, 2)}
   });
 
   return project;
+}
+
+/**
+ * Regenerates a single question (e.g. "더 쉽게 다시 쓰기" or "보기 카드 추가") without re-running the whole worksheet.
+ */
+export async function regenerateSingleQuestion(params: {
+  apiKey: string;
+  model?: string;
+  level: WorksheetLevelNumber;
+  question: AdaptedQuestion;
+  mode: 'easier' | 'add_wordbank';
+  preservedTerms: string[];
+  passageContext: string;
+  grade: string;
+  subject: string;
+}): Promise<AdaptedQuestion> {
+  const client = createGeminiClient(params.apiKey);
+  const modePrompt =
+    params.mode === 'add_wordbank'
+      ? "이 문항을 '보기 카드(wordBank: 정답과 매력적 오답 3~5개)'가 포함된 빈칸 채우기형으로 비계화하고, stepHints에 1단계→2단계 안내를 작성해줘."
+      : '이 문항의 발문을 더 짧은 단문(10~13어절 이하)과 쉬운 일상어로 다듬고, 학생이 바로 시작할 수 있는 힌트를 보강해줘.';
+
+  const res = await runStructuredInteractionWithMeta({
+    client,
+    model: params.model || DEFAULT_GEMINI_MODEL,
+    input: `교과/학년: ${params.subject} (${params.grade}), 레벨: Level ${params.level}
+보존 핵심 용어: ${params.preservedTerms.join(', ')}
+참고 지문: ${params.passageContext.slice(0, 1200)}
+현재 문항: ${JSON.stringify(params.question)}
+
+요청: ${modePrompt}
+낙인 표현(기초반, 쉬운 버전 등)은 절대 넣지 말 것.`,
+    jsonSchema: singleQuestionRegenJsonSchema,
+    zodSchema: singleQuestionRegenSchema,
+    thinkingLevel: 'low',
+  });
+
+  return {
+    ...params.question,
+    prompt: stripStigmaLabels(res.data.prompt),
+    wordBank: res.data.wordBank?.map((w) => stripStigmaLabels(w)).filter(Boolean),
+    stepHints: res.data.stepHints.map((h) => stripStigmaLabels(h)).filter(Boolean),
+    answerLines: res.data.answerLines,
+  };
 }

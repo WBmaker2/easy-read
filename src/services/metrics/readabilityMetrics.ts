@@ -1,4 +1,5 @@
 import type {
+  AdaptedPassage,
   AdaptedWorksheetLevel,
   LevelReadabilityMetrics,
   ReadabilityComparison,
@@ -7,6 +8,10 @@ import type {
 } from '../../types/easyRead';
 
 export const LONG_SENTENCE_THRESHOLD_WORDS = 20;
+
+/** Korean complex-clause connective expressions indicating higher sentence-structure load */
+const CONNECTOR_PATTERN =
+  /(?:으며|면서|는데|지만|때문에|위하여|위해서|으로써|으로서|이므로|따라서|그러므로|뿐만\s*아니라|되었으나|하였으나)/g;
 
 /**
  * Strips lightweight Markdown emphasis markers and inline LaTeX delimiters
@@ -41,15 +46,37 @@ export function countWords(sentence: string): number {
   return cleaned.split(/\s+/).filter(Boolean).length;
 }
 
+export function countComplexConnectors(text: string): number {
+  const cleaned = stripFormatting(text);
+  if (!cleaned) return 0;
+  const matches = cleaned.match(CONNECTOR_PATTERN);
+  return matches ? matches.length : 0;
+}
+
 function normalizeForMatch(text: string): string {
   return stripFormatting(text).replace(/\s+/g, '').toLowerCase();
+}
+
+function extractPassagesAndTablesText(passages: AdaptedPassage[]): string {
+  return passages
+    .map((p) => {
+      const tableText = p.table
+        ? [
+            p.table.caption ?? '',
+            p.table.headers.join(' '),
+            ...p.table.rows.map((r) => r.join(' ')),
+          ]
+            .filter(Boolean)
+            .join('\n')
+        : '';
+      return [p.text, tableText].filter(Boolean).join('\n');
+    })
+    .join('\n');
 }
 
 /**
  * Counts how many difficult terms still appear in plain passage text
  * WITHOUT being explained in a glossary box or parenthetical gloss.
- * Note: Curriculum preserved terms are excluded from "unexplained difficult term" penalty
- * when they are intentionally preserved and supported by glossaryBox or easy gloss.
  */
 function countRemainingDifficultTerms(
   fullText: string,
@@ -68,9 +95,7 @@ function countRemainingDifficultTerms(
     if (!norm || seen.has(norm)) continue;
     seen.add(norm);
     if (!normalizedText.includes(norm)) continue;
-    // If a difficult term is a required curriculum term AND explained in glossaryBox, it's scaffolded.
     if (preservedSet.has(norm) && glossarySet.has(norm)) continue;
-    // Also check if an inline parenthetical explanation immediately follows: 용어(쉬운 풀이)
     const escapedTerm = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const glossPattern = new RegExp(`${escapedTerm}\\s*\\([^)]{2,}\\)`);
     if (glossPattern.test(fullText)) continue;
@@ -114,6 +139,10 @@ export function calculateTextMetrics(params: {
   const longSentenceRatioPct =
     sentenceCount > 0 ? Math.round((longSentenceCount / sentenceCount) * 100) : 0;
 
+  const connectorCount = countComplexConnectors(combinedText);
+  const connectorDensityPer100Words =
+    totalWords > 0 ? Math.round((connectorCount / totalWords) * 1000) / 10 : 0;
+
   const difficultTermCount =
     level === undefined
       ? difficultTerms.filter((t) => normalizeForMatch(combinedText).includes(normalizeForMatch(t)))
@@ -127,7 +156,6 @@ export function calculateTextMetrics(params: {
       ? Math.max(0, Math.min(100, Math.round(((baseDiff - difficultTermCount) / baseDiff) * 100)))
       : 0;
 
-  // Preserved curriculum terms can appear in passage, question prompt, or glossaryBox.
   const searchCorpus = normalizeForMatch(
     [combinedText, glossaryTerms.join(' ')].filter(Boolean).join(' '),
   );
@@ -150,6 +178,8 @@ export function calculateTextMetrics(params: {
     avgWordsPerSentence,
     longSentenceCount,
     longSentenceRatioPct,
+    connectorCount,
+    connectorDensityPer100Words,
     difficultTermCount,
     difficultTermReductionPct,
     preservedTermsFound,
@@ -180,7 +210,7 @@ export function compareReadability(
 
   const buildLevelMetric = (lvl: WorksheetLevelNumber, label: string): LevelReadabilityMetrics => {
     const ws = worksheets[lvl];
-    const passageText = ws.passages.map((p) => p.text).join('\n');
+    const passageText = extractPassagesAndTablesText(ws.passages);
     const questionText = ws.questions.map((q) => q.prompt).join('\n');
     const glossaryTerms = ws.glossaryBox.map((g) => g.term);
     return calculateTextMetrics({

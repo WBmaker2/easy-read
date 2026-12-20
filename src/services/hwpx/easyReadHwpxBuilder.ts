@@ -1,10 +1,10 @@
 import JSZip from 'jszip';
-import {
-  FORBIDDEN_STIGMA_WORDS,
-  type AdaptedWorksheetLevel,
-  type EasyReadProject,
-  type WorksheetLevelNumber,
+import type {
+  AdaptedWorksheetLevel,
+  EasyReadProject,
+  WorksheetLevelNumber,
 } from '../../types/easyRead';
+import { auditAndSanitizeWorksheet, cleanStigmaText } from '../quality/antiStigmaGuard';
 import {
   CONTAINER_XML,
   MANIFEST_XML,
@@ -15,17 +15,14 @@ import {
 import { buildContentHpfXml } from './templates/contentHpf';
 import { buildWorksheetHeaderXml } from './templates/headerXml';
 import {
+  buildBilingualVocabCardSectionXml,
   buildStudentWorksheetSectionXml,
   buildTeacherGuideSectionXml,
 } from './templates/worksheetSectionXml';
 import { sanitizeFileName } from './xmlEscape';
 
-function sanitizeStigmaFreeText(text: string): string {
-  let out = text;
-  for (const word of FORBIDDEN_STIGMA_WORDS) {
-    out = out.split(word).join('');
-  }
-  return out.replace(/\(\s*\)/g, '').replace(/\s{2,}/g, ' ').trim();
+export interface HwpxExportOptions {
+  onePageFit?: boolean;
 }
 
 function buildPreviewPlainText(worksheet: AdaptedWorksheetLevel, title: string): string {
@@ -43,6 +40,11 @@ function buildPreviewPlainText(worksheet: AdaptedWorksheetLevel, title: string):
   for (const p of worksheet.passages) {
     if (p.heading) lines.push(p.heading);
     lines.push(p.text.replace(/\*\*/g, ''), '');
+    if (p.table) {
+      lines.push(`| ${p.table.headers.join(' | ')} |`);
+      for (const r of p.table.rows) lines.push(`| ${r.join(' | ')} |`);
+      lines.push('');
+    }
   }
   for (const q of worksheet.questions) {
     lines.push(`${q.no}. ${q.prompt.replace(/\*\*/g, '')}`);
@@ -78,29 +80,19 @@ function populateBaseHwpxPackage(
 
 /**
  * Generates a single student worksheet `.hwpx` as a `Uint8Array`.
- * Applies identical title & student info header across all 3 levels (Anti-Stigma).
+ * Audits and sanitizes EVERY student-facing field via `antiStigmaGuard`.
  */
 export async function buildWorksheetHwpxBytes(
   project: EasyReadProject,
   level: WorksheetLevelNumber,
+  options: HwpxExportOptions = {},
 ): Promise<Uint8Array> {
   const ws = project.worksheets[level];
-  const commonTitle = sanitizeStigmaFreeText(
+  const commonTitle = cleanStigmaText(
     project.worksheets[1].documentTitle || project.diagnosis.documentTitle,
-  );
-  const safeWorksheet: AdaptedWorksheetLevel = {
-    ...ws,
-    documentTitle: commonTitle,
-    passages: ws.passages.map((p) => ({
-      ...p,
-      heading: p.heading ? sanitizeStigmaFreeText(p.heading) : undefined,
-      text: sanitizeStigmaFreeText(p.text),
-    })),
-    questions: ws.questions.map((q) => ({
-      ...q,
-      prompt: sanitizeStigmaFreeText(q.prompt),
-    })),
-  };
+  ).text;
+
+  const { cleanWorksheet } = auditAndSanitizeWorksheet(ws, commonTitle);
 
   const fontSizePt: 11 | 13 | 14 =
     level === 1 ? 11 : level === 2 ? 13 : project.config.supportProfile.largeFont14pt ? 14 : 13;
@@ -112,9 +104,12 @@ export async function buildWorksheetHwpxBytes(
     level,
   });
 
-  const sectionXml = buildStudentWorksheetSectionXml(safeWorksheet, {
+  const sectionXml = buildStudentWorksheetSectionXml(cleanWorksheet, {
     commonTitle,
     antiStigmaMode: project.config.supportProfile.antiStigmaMode,
+    onePageFit: options.onePageFit,
+    bilingualLang: project.config.supportProfile.bilingualGlossaryLang,
+    bilingualOutputMode: project.config.supportProfile.bilingualOutputMode,
   });
 
   const zip = new JSZip();
@@ -123,7 +118,47 @@ export async function buildWorksheetHwpxBytes(
     subject: `${project.config.grade} ${project.config.subject} 학습 활동지`,
     headerXml,
     sectionXml,
-    previewText: buildPreviewPlainText(safeWorksheet, commonTitle),
+    previewText: buildPreviewPlainText(cleanWorksheet, commonTitle),
+  });
+
+  return zip.generateAsync({
+    type: 'uint8array',
+    mimeType: MIMETYPE_CONTENT,
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 },
+  });
+}
+
+export async function buildBilingualVocabCardHwpxBytes(
+  project: EasyReadProject,
+): Promise<Uint8Array> {
+  const commonTitle = cleanStigmaText(
+    project.worksheets[1].documentTitle || project.diagnosis.documentTitle,
+  ).text;
+  const glossary =
+    project.worksheets[2].glossaryBox.length > 0
+      ? project.worksheets[2].glossaryBox
+      : project.worksheets[3].glossaryBox;
+
+  const headerXml = buildWorksheetHeaderXml({
+    fontSizePt: 13,
+    lineSpacingPct: 185,
+    level: 2,
+  });
+
+  const sectionXml = buildBilingualVocabCardSectionXml({
+    title: commonTitle,
+    lang: project.config.supportProfile.bilingualGlossaryLang,
+    glossary,
+  });
+
+  const zip = new JSZip();
+  populateBaseHwpxPackage(zip, {
+    title: `${commonTitle} 어휘 카드`,
+    subject: '핵심 어휘 도우미 카드',
+    headerXml,
+    sectionXml,
+    previewText: glossary.map((g) => `${g.term} (${g.translatedTerm ?? ''}): ${g.easyMeaning}`).join('\n'),
   });
 
   return zip.generateAsync({
@@ -146,7 +181,7 @@ export async function buildTeacherGuideHwpxBytes(project: EasyReadProject): Prom
   const zip = new JSZip();
   populateBaseHwpxPackage(zip, {
     title,
-    subject: '통합학급 교사용 개별화 지도(IEP) 팁',
+    subject: '통합학급 교사용 개별화 지도(IEP) 팁 및 정답·루브릭',
     headerXml,
     sectionXml,
     previewText: `${title}\n\n${project.teacherGuide.verificationSummary}`,
@@ -160,20 +195,18 @@ export async function buildTeacherGuideHwpxBytes(project: EasyReadProject): Prom
   });
 }
 
-/**
- * Generates a bundle ZIP containing all 3 anti-stigma student `.hwpx` files
- * (named with discrete symbols only so even shared classroom folders remain stigma-free)
- * plus the teacher-only IEP guide `.hwpx`.
- */
-export async function buildEasyReadBundleZip(project: EasyReadProject): Promise<Blob> {
+export async function buildEasyReadBundleZip(
+  project: EasyReadProject,
+  options: HwpxExportOptions = {},
+): Promise<Blob> {
   const baseName = sanitizeFileName(
     project.worksheets[1].documentTitle || project.diagnosis.documentTitle,
   );
 
   const [l1, l2, l3, guide] = await Promise.all([
-    buildWorksheetHwpxBytes(project, 1),
-    buildWorksheetHwpxBytes(project, 2),
-    buildWorksheetHwpxBytes(project, 3),
+    buildWorksheetHwpxBytes(project, 1, options),
+    buildWorksheetHwpxBytes(project, 2, options),
+    buildWorksheetHwpxBytes(project, 3, options),
     buildTeacherGuideHwpxBytes(project),
   ]);
 
@@ -182,6 +215,16 @@ export async function buildEasyReadBundleZip(project: EasyReadProject): Promise<
   bundle.file(`${baseName}_활동지_B.hwpx`, l2);
   bundle.file(`${baseName}_활동지_C.hwpx`, l3);
   bundle.file(`[교사용]_${baseName}_IEP지도안_기호안내.hwpx`, guide);
+
+  // Include separate bilingual KSL vocabulary card when enabled
+  const hasSeparateVocabCard =
+    project.config.supportProfile.bilingualGlossaryLang !== 'none' &&
+    project.config.supportProfile.bilingualOutputMode === 'separate_card';
+
+  if (hasSeparateVocabCard) {
+    const card = await buildBilingualVocabCardHwpxBytes(project);
+    bundle.file(`${baseName}_다국어_어휘카드_${project.config.supportProfile.bilingualGlossaryLang}.hwpx`, card);
+  }
 
   return bundle.generateAsync({ type: 'blob', compression: 'DEFLATE' });
 }
@@ -200,8 +243,9 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
 export async function downloadWorksheetHwpx(
   project: EasyReadProject,
   level: WorksheetLevelNumber,
+  options: HwpxExportOptions = {},
 ): Promise<void> {
-  const bytes = await buildWorksheetHwpxBytes(project, level);
+  const bytes = await buildWorksheetHwpxBytes(project, level, options);
   const baseName = sanitizeFileName(
     project.worksheets[1].documentTitle || project.diagnosis.documentTitle,
   );
@@ -214,10 +258,25 @@ export async function downloadWorksheetHwpx(
   triggerBlobDownload(blob, `${baseName}_${suffixMap[level]}.hwpx`);
 }
 
-export async function downloadEasyReadBundleZip(project: EasyReadProject): Promise<void> {
+export async function downloadBilingualVocabCardHwpx(project: EasyReadProject): Promise<void> {
+  const bytes = await buildBilingualVocabCardHwpxBytes(project);
   const baseName = sanitizeFileName(
     project.worksheets[1].documentTitle || project.diagnosis.documentTitle,
   );
-  const zipBlob = await buildEasyReadBundleZip(project);
+  const blob = new Blob([bytes.slice()], { type: MIMETYPE_CONTENT });
+  triggerBlobDownload(
+    blob,
+    `${baseName}_다국어_어휘카드_${project.config.supportProfile.bilingualGlossaryLang}.hwpx`,
+  );
+}
+
+export async function downloadEasyReadBundleZip(
+  project: EasyReadProject,
+  options: HwpxExportOptions = {},
+): Promise<void> {
+  const baseName = sanitizeFileName(
+    project.worksheets[1].documentTitle || project.diagnosis.documentTitle,
+  );
+  const zipBlob = await buildEasyReadBundleZip(project, options);
   triggerBlobDownload(zipBlob, `${baseName}_EasyRead_3단계_세트.zip`);
 }

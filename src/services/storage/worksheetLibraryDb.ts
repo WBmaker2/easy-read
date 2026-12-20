@@ -1,16 +1,20 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { easyReadProjectFileSchema } from '../../schemas/easyReadSchemas';
 import {
   DEFAULT_SUPPORT_PROFILE,
   type EasyReadProject,
   type SupportProfile,
 } from '../../types/easyRead';
 import { DEFAULT_GEMINI_MODEL } from '../gemini/geminiClient';
+import { triggerBlobDownload } from '../hwpx/easyReadHwpxBuilder';
+import { sanitizeFileName } from '../hwpx/xmlEscape';
 
 const DB_NAME = 'easy-read-library-db';
 const DB_VERSION = 1;
 const STORE_NAME = 'projects';
 
 const API_KEY_STORAGE_KEY = 'easy_read_gemini_api_key';
+const SESSION_ONLY_FLAG_KEY = 'easy_read_session_only_key';
 const MODEL_STORAGE_KEY = 'easy_read_gemini_model';
 const PROFILE_STORAGE_KEY = 'easy_read_support_profile';
 
@@ -53,36 +57,71 @@ export async function listLibraryProjects(): Promise<EasyReadProject[]> {
   return all.reverse();
 }
 
-export async function getLibraryProject(id: string): Promise<EasyReadProject | undefined> {
-  const db = await getDb();
-  return db.get(STORE_NAME, id);
-}
-
 export async function deleteLibraryProject(id: string): Promise<void> {
   const db = await getDb();
   await db.delete(STORE_NAME, id);
 }
 
-/* ---------------- localStorage helpers (API Key, Model, Preset) ---------------- */
+/* ---------------- `.easyread.json` backup / share helpers ---------------- */
+
+export function exportProjectAsJsonFile(project: EasyReadProject): void {
+  const payload = JSON.stringify(project, null, 2);
+  const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
+  const name = sanitizeFileName(project.diagnosis.documentTitle);
+  triggerBlobDownload(blob, `${name}.easyread.json`);
+}
+
+export async function parseImportedProjectJson(file: File): Promise<EasyReadProject> {
+  const text = await file.text();
+  const parsedJson: unknown = JSON.parse(text);
+  const validated = easyReadProjectFileSchema.parse(parsedJson);
+  const now = new Date().toISOString();
+  return {
+    ...(validated as unknown as EasyReadProject),
+    id: `er-imp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    isDemo: false,
+    updatedAt: now,
+  };
+}
+
+/* ---------------- Storage helpers (API Key w/ Session-only mode) ---------------- */
+
+export function loadSessionOnlyKeyMode(): boolean {
+  try {
+    return localStorage.getItem(SESSION_ONLY_FLAG_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
 
 export function loadSavedApiKey(): string {
   try {
+    const sessionKey = sessionStorage.getItem(API_KEY_STORAGE_KEY);
+    if (sessionKey) return sessionKey;
     return localStorage.getItem(API_KEY_STORAGE_KEY) ?? '';
   } catch {
     return '';
   }
 }
 
-export function saveApiKey(key: string): void {
+export function saveApiKey(key: string, sessionOnly = false): void {
   try {
     const trimmed = key.trim();
-    if (trimmed) {
-      localStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
-    } else {
+    localStorage.setItem(SESSION_ONLY_FLAG_KEY, sessionOnly ? 'true' : 'false');
+    if (!trimmed) {
       localStorage.removeItem(API_KEY_STORAGE_KEY);
+      sessionStorage.removeItem(API_KEY_STORAGE_KEY);
+      return;
+    }
+    if (sessionOnly) {
+      sessionStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
+      localStorage.removeItem(API_KEY_STORAGE_KEY);
+    } else {
+      localStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
+      sessionStorage.removeItem(API_KEY_STORAGE_KEY);
     }
   } catch {
-    // ignore quota/private-mode storage errors
+    // ignore storage errors
   }
 }
 

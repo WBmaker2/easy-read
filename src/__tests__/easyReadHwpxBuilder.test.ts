@@ -119,4 +119,31 @@ describe('easyReadHwpxBuilder (Anti-Stigma & OWPML spec)', () => {
     expect(names.some((n) => n.includes('활동지_C.hwpx'))).toBe(true);
     expect(names.some((n) => n.includes('[교사용]') && n.includes('IEP지도안'))).toBe(true);
   });
+
+  it('preserves structured passage tables, includes teacher answer keys & rubric, and bundles bilingual vocab card', async () => {
+    const social = JSON.parse(JSON.stringify(DEMO_PROJECTS[1])) as EasyReadProject;
+    social.config.supportProfile.bilingualGlossaryLang = 'vi';
+    social.config.supportProfile.bilingualOutputMode = 'separate_card';
+    social.worksheets[2].glossaryBox[0].translatedTerm = 'Tam quyền phân lập';
+    social.worksheets[2].glossaryBox[0].translatedMeaning = 'Chia quyền lực nhà nước thành 3 nhánh';
+
+    const studentBytes = await buildWorksheetHwpxBytes(social, 2, { onePageFit: true });
+    const studentZip = await JSZip.loadAsync(studentBytes);
+    const sec = await studentZip.file('Contents/section0.xml')!.async('string');
+    expect(sec).toContain('국회·정부·법원 한눈에 보기');
+    expect(sec).toContain('법을 만들고 고치기');
+
+    const bundleBlob = await buildEasyReadBundleZip(social, { onePageFit: true });
+    const bundleZip = await JSZip.loadAsync(await bundleBlob.arrayBuffer());
+    const names = Object.keys(bundleZip.files).filter((n) => n.endsWith('.hwpx'));
+    expect(names).toHaveLength(5);
+    expect(names.some((n) => n.includes('다국어_어휘카드_vi.hwpx'))).toBe(true);
+
+    const teacherEntry = names.find((n) => n.includes('[교사용]'))!;
+    const teacherZip = await JSZip.loadAsync(await bundleZip.file(teacherEntry)!.async('uint8array'));
+    const teacherSec = await teacherZip.file('Contents/section0.xml')!.async('string');
+    expect(teacherSec).toContain('단계별 모범 답안');
+    expect(teacherSec).toContain('과정중심평가 루브릭');
+    expect(teacherSec).toContain('세특 / 과정중심평가 관찰 메모 초안');
+  });
 });

@@ -1,15 +1,23 @@
-import { CheckCircle2, ExternalLink, Eye, EyeOff, KeyRound, Loader2, X, XCircle } from 'lucide-react';
-import { useState } from 'react';
 import {
-  GEMINI_MODEL_OPTIONS,
-  testGeminiApiKey,
-} from '../services/gemini/geminiClient';
+  CheckCircle2,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  ShieldAlert,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { GEMINI_MODEL_OPTIONS, testGeminiApiKey } from '../services/gemini/geminiClient';
 
 interface ApiKeyModalProps {
   isOpen: boolean;
   apiKey: string;
+  sessionOnlyKey: boolean;
   model: string;
-  onSaveKey: (key: string) => void;
+  onSaveKey: (key: string, sessionOnly: boolean) => void;
   onSaveModel: (model: string) => void;
   onClose: () => void;
 }
@@ -17,16 +25,27 @@ interface ApiKeyModalProps {
 export function ApiKeyModal({
   isOpen,
   apiKey,
+  sessionOnlyKey,
   model,
   onSaveKey,
   onSaveModel,
   onClose,
 }: ApiKeyModalProps) {
   const [draftKey, setDraftKey] = useState(apiKey);
+  const [draftSessionOnly, setDraftSessionOnly] = useState(sessionOnlyKey);
   const [draftModel, setDraftModel] = useState(model);
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setDraftKey(apiKey);
+      setDraftSessionOnly(sessionOnlyKey);
+      setDraftModel(model);
+      setTestResult(null);
+    }
+  }, [apiKey, isOpen, model, sessionOnlyKey]);
 
   if (!isOpen) return null;
 
@@ -39,7 +58,7 @@ export function ApiKeyModal({
   };
 
   const handleSave = () => {
-    onSaveKey(draftKey);
+    onSaveKey(draftKey, draftSessionOnly);
     onSaveModel(draftModel);
     onClose();
   };
@@ -62,7 +81,7 @@ export function ApiKeyModal({
                 Google AI Studio API 키 설정
               </h2>
               <p className="text-xs text-[#565E5A]">
-                입력한 키는 이 브라우저(localStorage)에만 저장되며 외부 서버로 전송되지 않습니다.
+                입력한 키는 이 브라우저에만 저장되며 외부 중계 서버로 전송되지 않습니다.
               </p>
             </div>
           </div>
@@ -112,12 +131,29 @@ export function ApiKeyModal({
                 {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
             </div>
+
+            {/* Session-only key toggle (shared school PC protection) */}
+            <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#FCD34D]/80 bg-[#FFFBEB] p-3">
+              <input
+                type="checkbox"
+                checked={draftSessionOnly}
+                onChange={(e) => setDraftSessionOnly(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-[#D97706]"
+              />
+              <div className="text-xs leading-snug text-[#92400E]">
+                <div className="flex items-center gap-1 font-bold">
+                  <ShieldAlert className="h-3.5 w-3.5" />
+                  이 창을 닫으면 키 자동 삭제 (학교 공용 PC 권장)
+                </div>
+                <p className="mt-0.5 text-[11px] opacity-90">
+                  `sessionStorage`에만 임시 보관해 다음 사용자가 내 API 키를 볼 수 없습니다.
+                </p>
+              </div>
+            </label>
           </div>
 
           <div>
-            <label htmlFor="gemini-model-select" className="mb-1.5 block text-sm font-semibold text-[#1F2421]">
-              변환 모델 선택
-            </label>
+            <div className="mb-1.5 text-sm font-semibold text-[#1F2421]">변환 모델 선택</div>
             <div className="space-y-2">
               {GEMINI_MODEL_OPTIONS.map((opt) => (
                 <label

@@ -53,4 +53,14 @@ describe('readabilityMetrics', () => {
     expect(cmp.levels[2].preservedTermRatePct).toBeLessThan(100);
     expect(cmp.levels[2].missingPreservedTerms).toContain('광합성');
   });
+
+  it('counts complex Korean connective expressions and table text cleanly', () => {
+    const science = DEMO_PROJECTS[0];
+    expect(science.readability.source.connectorCount).toBeGreaterThan(
+      science.readability.levels[3].connectorCount,
+    );
+    const social = DEMO_PROJECTS[1];
+    expect(social.readability.levels[1].totalWords).toBeGreaterThan(0);
+    expect(social.readability.levels[2].preservedTermRatePct).toBe(100);
+  });
 });

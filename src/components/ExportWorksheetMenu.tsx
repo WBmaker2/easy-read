@@ -1,14 +1,20 @@
-import { Archive, ChevronDown, Download, FileDown, Loader2, Printer } from 'lucide-react';
+import { Archive, ChevronDown, Download, FileDown, Languages, Loader2, Printer } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
+  downloadBilingualVocabCardHwpx,
   downloadEasyReadBundleZip,
   downloadWorksheetHwpx,
 } from '../services/hwpx/easyReadHwpxBuilder';
-import type { EasyReadProject, WorksheetLevelNumber } from '../types/easyRead';
+import {
+  BILINGUAL_LANG_OPTIONS,
+  type EasyReadProject,
+  type WorksheetLevelNumber,
+} from '../types/easyRead';
 
 interface ExportWorksheetMenuProps {
   project: EasyReadProject;
   activeLevel: WorksheetLevelNumber;
+  onePageFit: boolean;
   onPrintActive: () => void;
   onPrintAllThree: () => void;
   onNotify: (msg: string) => void;
@@ -17,6 +23,7 @@ interface ExportWorksheetMenuProps {
 export function ExportWorksheetMenu({
   project,
   activeLevel,
+  onePageFit,
   onPrintActive,
   onPrintAllThree,
   onNotify,
@@ -24,6 +31,12 @@ export function ExportWorksheetMenu({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const bilingualLang = project.config.supportProfile.bilingualGlossaryLang;
+  const hasSeparateVocabCard =
+    bilingualLang !== 'none' &&
+    project.config.supportProfile.bilingualOutputMode === 'separate_card';
+  const langLabel = BILINGUAL_LANG_OPTIONS.find((l) => l.code === bilingualLang)?.label;
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -38,10 +51,25 @@ export function ExportWorksheetMenu({
   const handleDownloadLevel = async (lvl: WorksheetLevelNumber) => {
     setBusy(`l${lvl}`);
     try {
-      await downloadWorksheetHwpx(project, lvl);
-      onNotify(`활동지 Level ${lvl} (.hwpx) 다운로드를 시작했습니다.`);
+      await downloadWorksheetHwpx(project, lvl, { onePageFit });
+      onNotify(
+        `활동지 Level ${lvl} (.hwpx${onePageFit ? ' · 1장 맞춤' : ''}) 다운로드를 시작했습니다.`,
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'HWPX 생성에 실패했습니다.');
+    } finally {
+      setBusy(null);
+      setOpen(false);
+    }
+  };
+
+  const handleDownloadVocabCard = async () => {
+    setBusy('vocab');
+    try {
+      await downloadBilingualVocabCardHwpx(project);
+      onNotify(`다국어 어휘 카드 (${langLabel}) .hwpx 다운로드를 시작했습니다.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '어휘 카드 생성에 실패했습니다.');
     } finally {
       setBusy(null);
       setOpen(false);
@@ -51,8 +79,12 @@ export function ExportWorksheetMenu({
   const handleDownloadZip = async () => {
     setBusy('zip');
     try {
-      await downloadEasyReadBundleZip(project);
-      onNotify('3단계 활동지 + 교사용 IEP 지도안 일괄 ZIP을 내려받았습니다.');
+      await downloadEasyReadBundleZip(project, { onePageFit });
+      onNotify(
+        hasSeparateVocabCard
+          ? '3단계 활동지 + 교사 지도안(정답·루브릭) + 다국어 어휘 카드 ZIP을 내려받았습니다.'
+          : '3단계 활동지 + 교사 지도안(정답·루브릭) 일괄 ZIP을 내려받았습니다.',
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'ZIP 생성에 실패했습니다.');
     } finally {
@@ -74,7 +106,7 @@ export function ExportWorksheetMenu({
         ) : (
           <Archive className="h-3.5 w-3.5" />
         )}
-        <span className="hidden sm:inline">3단계 전체 + 지도안</span> ZIP
+        <span className="hidden sm:inline">3단계 + 지도안</span> ZIP
       </button>
 
       <button
@@ -92,10 +124,10 @@ export function ExportWorksheetMenu({
       {open && (
         <div
           role="menu"
-          className="absolute right-0 top-full z-30 mt-1.5 w-64 overflow-hidden rounded-xl border border-[#E6E2DA] bg-white py-1.5 shadow-xl"
+          className="absolute right-0 top-full z-30 mt-1.5 w-72 overflow-hidden rounded-xl border border-[#E6E2DA] bg-white py-1.5 shadow-xl"
         >
           <div className="px-3 py-1 text-[10px] font-bold tracking-wide text-[#858B87]">
-            낙인 방지 개별 HWPX (외관 통일)
+            낙인 방지 개별 HWPX {onePageFit ? '(1장 맞춤 ON)' : '(외관 통일)'}
           </div>
           {([1, 2, 3] as WorksheetLevelNumber[]).map((lvl) => (
             <button
@@ -119,6 +151,26 @@ export function ExportWorksheetMenu({
               <span className="text-[10px] text-[#858B87]">.hwpx</span>
             </button>
           ))}
+
+          {hasSeparateVocabCard && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => void handleDownloadVocabCard()}
+              disabled={busy !== null}
+              className="flex w-full items-center justify-between px-3 py-2 text-left text-xs text-[#92400E] hover:bg-[#FFFBEB]"
+            >
+              <span className="flex items-center gap-2">
+                {busy === 'vocab' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Languages className="h-3.5 w-3.5" />
+                )}
+                <span>다국어 어휘 카드 ({langLabel})</span>
+              </span>
+              <span className="text-[10px]">.hwpx</span>
+            </button>
+          )}
 
           <div className="my-1.5 border-t border-[#E6E2DA]" />
           <div className="px-3 py-1 text-[10px] font-bold tracking-wide text-[#858B87]">

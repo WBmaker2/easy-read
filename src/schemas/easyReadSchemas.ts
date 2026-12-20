@@ -31,6 +31,14 @@ export const glossaryEntrySchema = z.object({
   term: z.string(),
   easyMeaning: z.string(),
   example: z.string().default(''),
+  translatedTerm: z.string().optional(),
+  translatedMeaning: z.string().optional(),
+});
+
+export const adaptedTableBlockSchema = z.object({
+  caption: z.string().optional(),
+  headers: z.array(z.string()).default([]),
+  rows: z.array(z.array(z.string())).default([]),
 });
 
 export const adaptedPassageSchema = z.object({
@@ -38,6 +46,7 @@ export const adaptedPassageSchema = z.object({
   heading: z.string().optional(),
   text: z.string(),
   boldKeywords: z.array(z.string()).default([]),
+  table: adaptedTableBlockSchema.optional(),
 });
 
 export const adaptedQuestionSchema = z.object({
@@ -63,12 +72,64 @@ export const threeLevelGenerationSchema = z.object({
   level3: rawAdaptedLevelSchema,
 });
 
+export const levelAnswerKeyItemSchema = z.object({
+  no: z.string(),
+  level1Answer: z.string().default(''),
+  level2Answer: z.string().default(''),
+  level3Answer: z.string().default(''),
+});
+
+export const rubricRowSchema = z.object({
+  criterion: z.string(),
+  high: z.string().default(''),
+  mid: z.string().default(''),
+  support: z.string().default(''),
+});
+
 export const teacherIepGuideSchema = z.object({
   oneMinutePrepTips: z.array(z.string()).default([]),
   oralScaffoldingPrompts: z.array(z.string()).default([]),
   checkPoints: z.array(z.string()).default([]),
   recommendedFontSizePt: z.number().min(11).max(18).default(14),
   verificationSummary: z.string().default(''),
+  answerKeys: z.array(levelAnswerKeyItemSchema).optional().default([]),
+  rubricRows: z.array(rubricRowSchema).optional().default([]),
+  observationDrafts: z.array(z.string()).optional().default([]),
+});
+
+export const singleQuestionRegenSchema = z.object({
+  prompt: z.string().min(1),
+  wordBank: z.array(z.string()).optional(),
+  stepHints: z.array(z.string()).default([]),
+  answerLines: z.number().int().min(1).max(10).default(2),
+});
+
+export const easyReadProjectFileSchema = z.object({
+  id: z.string().min(1),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  isDemo: z.boolean().optional(),
+  config: z.object({
+    grade: z.enum(['초등 1~2학년', '초등 3~4학년', '초등 5~6학년', '중학교 1~3학년', '고등학교']),
+    subject: z.enum(['국어', '사회', '과학', '수학', '도덕', '영어', '기타']),
+    teacherNote: z.string().default(''),
+    supportProfile: z.object({
+      oneSentenceOneIdea: z.boolean(),
+      includeGlossaryBox: z.boolean(),
+      includeWordBank: z.boolean(),
+      largeFont14pt: z.boolean(),
+      antiStigmaMode: z.boolean(),
+      bilingualGlossaryLang: z.enum(['none', 'en', 'vi', 'zh', 'ru', 'mn']).optional().default('none'),
+      bilingualOutputMode: z.enum(['inline', 'separate_card']).optional().default('separate_card'),
+    }),
+  }),
+  sourceKind: z.enum(['text', 'pdf', 'image', 'hwpx']),
+  sourceFileName: z.string().optional(),
+  sourceRawText: z.string(),
+  diagnosis: sourceDiagnosisSchema,
+  worksheets: z.record(z.string(), z.any()),
+  readability: z.any(),
+  teacherGuide: teacherIepGuideSchema.passthrough(),
 });
 
 /* -------------------------------------------------------------------------- */
@@ -88,7 +149,7 @@ export const sourceDiagnosisJsonSchema: Record<string, unknown> = {
     passages: {
       type: 'array',
       items: { type: 'string' },
-      description: '원본 지문을 문단 단위로 정리한 배열',
+      description: '원본 지문을 문단 단위로 정리한 배열 (표는 마크다운 표 유지)',
     },
     questions: {
       type: 'array',
@@ -133,6 +194,19 @@ export const sourceDiagnosisJsonSchema: Record<string, unknown> = {
   ],
 };
 
+const adaptedTableJsonSchema = {
+  type: 'object',
+  properties: {
+    caption: { type: 'string' },
+    headers: { type: 'array', items: { type: 'string' } },
+    rows: {
+      type: 'array',
+      items: { type: 'array', items: { type: 'string' } },
+    },
+  },
+  required: ['headers', 'rows'],
+};
+
 const adaptedLevelJsonSchema = {
   type: 'object',
   properties: {
@@ -144,6 +218,8 @@ const adaptedLevelJsonSchema = {
           term: { type: 'string' },
           easyMeaning: { type: 'string' },
           example: { type: 'string' },
+          translatedTerm: { type: 'string' },
+          translatedMeaning: { type: 'string' },
         },
         required: ['term', 'easyMeaning', 'example'],
       },
@@ -156,6 +232,7 @@ const adaptedLevelJsonSchema = {
           heading: { type: 'string' },
           text: { type: 'string' },
           boldKeywords: { type: 'array', items: { type: 'string' } },
+          table: adaptedTableJsonSchema,
         },
         required: ['text', 'boldKeywords'],
       },
@@ -193,31 +270,70 @@ export const threeLevelWorksheetsJsonSchema: Record<string, unknown> = {
   required: ['documentTitle', 'learningObjective', 'level1', 'level2', 'level3'],
 };
 
+export const singleLevelFixJsonSchema: Record<string, unknown> = adaptedLevelJsonSchema;
+
+export const singleQuestionRegenJsonSchema: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    prompt: { type: 'string' },
+    wordBank: { type: 'array', items: { type: 'string' } },
+    stepHints: { type: 'array', items: { type: 'string' } },
+    answerLines: { type: 'integer' },
+  },
+  required: ['prompt', 'stepHints', 'answerLines'],
+};
+
 export const teacherIepGuideJsonSchema: Record<string, unknown> = {
   type: 'object',
   properties: {
     oneMinutePrepTips: {
       type: 'array',
       items: { type: 'string' },
-      description: '수업 직전 1분 안에 적용할 수 있는 통합학급 운영·배부 팁 3~4개',
     },
     oralScaffoldingPrompts: {
       type: 'array',
       items: { type: 'string' },
-      description: '학생 곁에서 교사가 바로 건넬 수 있는 구체적 구두 발문 예시 3~5개',
     },
     checkPoints: {
       type: 'array',
       items: { type: 'string' },
-      description: '수준별 핵심 성취기준 도달 확인 포인트 3~4개',
     },
     recommendedFontSizePt: {
       type: 'integer',
-      description: '읽기 지원 학생 권장 글꼴 크기(pt)',
     },
     verificationSummary: {
       type: 'string',
-      description: 'Python Code Execution 검산 결과 요약 (문장 길이·복문 감소·핵심 용어 보존 확인)',
+    },
+    answerKeys: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          no: { type: 'string' },
+          level1Answer: { type: 'string' },
+          level2Answer: { type: 'string' },
+          level3Answer: { type: 'string' },
+        },
+        required: ['no', 'level1Answer', 'level2Answer', 'level3Answer'],
+      },
+    },
+    rubricRows: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          criterion: { type: 'string' },
+          high: { type: 'string' },
+          mid: { type: 'string' },
+          support: { type: 'string' },
+        },
+        required: ['criterion', 'high', 'mid', 'support'],
+      },
+    },
+    observationDrafts: {
+      type: 'array',
+      items: { type: 'string' },
+      description: '성취기준 기반 생활기록부/과정중심평가 관찰 메모 초안 2~3개',
     },
   },
   required: [
@@ -226,5 +342,8 @@ export const teacherIepGuideJsonSchema: Record<string, unknown> = {
     'checkPoints',
     'recommendedFontSizePt',
     'verificationSummary',
+    'answerKeys',
+    'rubricRows',
+    'observationDrafts',
   ],
 };
