@@ -1,0 +1,110 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@theme {
+  --font-sans: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", ui-sans-serif, system-ui, sans-serif;
+  --color-paper: #FAF9F6;
+  --color-sheet: #FFFFFF;
+  --color-line: #E6E2DA;
+  --color-ink: #1F2421;
+  --color-muted: #565E5A;
+  --color-brand: #1F5E5B;
+  --color-brand-hover: #174946;
+  --color-brand-soft: #EAF3F2;
+  --color-warn-bg: #FFFBEB;
+  --color-warn-line: #FCD34D;
+  --color-warn-ink: #92400E;
+  --color-term-bg: #FFF1EB;
+  --color-term-ink: #B44214;
+  --color-keep-bg: #ECFDF5;
+  --color-keep-ink: #065F46;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    word-break: keep-all;
+    overflow-wrap: break-word;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
+  }
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #D6D1C7;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #B8B2A6;
+}
+
+/* A4 Worksheet Preview styling */
+.a4-sheet {
+  width: 100%;
+  max-width: 210mm;
+  min-height: 240mm;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(31, 36, 33, 0.06), 0 10px 30px rgba(31, 36, 33, 0.06);
+  border: 1px solid #e6e2da;
+}
+
+/* Dedicated A4 Print layout — hides studio chrome so printed handouts are 100% anti-stigma */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm 15mm 12mm 15mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-sheet {
+    display: block !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    min-height: auto !important;
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .print-page-break {
+    page-break-after: always;
+    break-after: page;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}
