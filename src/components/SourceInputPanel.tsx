@@ -51,7 +51,8 @@ const PROFILE_OPTIONS: Array<{
     | 'includeGlossaryBox'
     | 'includeWordBank'
     | 'largeFont14pt'
-    | 'antiStigmaMode';
+    | 'antiStigmaMode'
+    | 'showVisualScaffolding';
   title: string;
   desc: string;
 }> = [
@@ -79,6 +80,11 @@ const PROFILE_OPTIONS: Array<{
     key: 'antiStigmaMode',
     title: '낙인 방지 미세기호 모드',
     desc: '제목·이름표를 100% 통일하고 우측 하단 기호(●/◐/○)만 표시합니다.',
+  },
+  {
+    key: 'showVisualScaffolding',
+    title: '시각 비계 SVG 순서도',
+    desc: 'Level 2·3에 핵심 개념 흐름 및 풀이 단계 순서도를 자동 삽입합니다.',
   },
 ];
 
@@ -546,7 +552,11 @@ export function SourceInputPanel({
             <div className="mt-4 space-y-2">
               <div className="text-xs font-semibold text-[#565E5A]">읽기 약자 맞춤 지원 옵션</div>
               {PROFILE_OPTIONS.map((opt) => {
-                const checked = config.supportProfile[opt.key];
+                const checked = Boolean(
+                  opt.key === 'showVisualScaffolding'
+                    ? config.supportProfile.showVisualScaffolding !== false
+                    : config.supportProfile[opt.key],
+                );
                 return (
                   <label
                     key={opt.key}

@@ -187,6 +187,7 @@ export function buildStudentWorksheetSectionXml(
     onePageFit?: boolean;
     bilingualLang?: BilingualGlossaryLang;
     bilingualOutputMode?: BilingualOutputMode;
+    conceptDiagramBinId?: string;
   },
 ): string {
   const fit = Boolean(options.onePageFit);
@@ -352,6 +353,32 @@ export function buildStudentWorksheetSectionXml(
       ];
       parts.push(buildTableBlockXml(weights, tableRows, ctx, { outMarginTop: 60, outMarginBottom: fit ? 120 : 200 }));
     }
+  }
+
+  // Visual scaffolding concept-flow diagram (`<hp:pic>` referencing BinData PNG)
+  if (options.conceptDiagramBinId && !fit) {
+    const imgW = 46000;
+    const imgH = 8600;
+    parts.push(`  <hp:p id="${ctx.nextId()}" paraPrIDRef="1" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">
+    <hp:run charPrIDRef="0">
+      <hp:pic id="${ctx.nextId()}" zOrder="0" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="${ctx.nextId()}" reverse="0">
+        <hp:offset x="0" y="0"/>
+        <hp:orgSz width="${imgW}" height="${imgH}"/>
+        <hp:curSz width="${imgW}" height="${imgH}"/>
+        <hp:flip horizontal="0" vertical="0"/>
+        <hp:rotationInfo angle="0" centerX="${Math.floor(imgW / 2)}" centerY="${Math.floor(imgH / 2)}" rotateimage="1"/>
+        <hp:renderingInfo>
+          <hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/>
+          <hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/>
+          <hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/>
+        </hp:renderingInfo>
+        <hc:img binaryItemIDRef="${escapeXml(options.conceptDiagramBinId)}" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/>
+        <hp:sz width="${imgW}" widthRelTo="ABSOLUTE" height="${imgH}" heightRelTo="ABSOLUTE" protect="0"/>
+        <hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="CENTER" vertOffset="0" horzOffset="0"/>
+        <hp:outMargin left="0" right="0" top="120" bottom="180"/>
+      </hp:pic>
+    </hp:run>
+  </hp:p>`);
   }
 
   // Questions + Word Bank + Step Hints + Answer Box

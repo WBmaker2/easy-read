@@ -12,13 +12,14 @@ import {
   SETTINGS_XML,
   VERSION_XML,
 } from './templates/containerXml';
-import { buildContentHpfXml } from './templates/contentHpf';
+import { buildContentHpfXml, type ContentHpfBinItem } from './templates/contentHpf';
 import { buildWorksheetHeaderXml } from './templates/headerXml';
 import {
   buildBilingualVocabCardSectionXml,
   buildStudentWorksheetSectionXml,
   buildTeacherGuideSectionXml,
 } from './templates/worksheetSectionXml';
+import { buildConceptFlowSvg, svgMarkupToPngBytes } from '../visual/scaffoldingDiagramRenderer';
 import { sanitizeFileName } from './xmlEscape';
 
 export interface HwpxExportOptions {
@@ -64,17 +65,22 @@ function populateBaseHwpxPackage(
     headerXml: string;
     sectionXml: string;
     previewText: string;
+    binAssets?: Array<{ item: ContentHpfBinItem; bytes: Uint8Array }>;
   },
 ): void {
+  const binItems = (params.binAssets ?? []).map((a) => a.item);
   // OWPML requirement: mimetype MUST be written first with STORE (no compression)
   zip.file('mimetype', MIMETYPE_CONTENT, { compression: 'STORE' });
   zip.file('version.xml', VERSION_XML);
   zip.file('settings.xml', SETTINGS_XML);
   zip.file('META-INF/container.xml', CONTAINER_XML);
   zip.file('META-INF/manifest.xml', MANIFEST_XML);
-  zip.file('Contents/content.hpf', buildContentHpfXml(params.title, params.subject));
+  zip.file('Contents/content.hpf', buildContentHpfXml(params.title, params.subject, 'EasyRead', binItems));
   zip.file('Contents/header.xml', params.headerXml);
   zip.file('Contents/section0.xml', params.sectionXml);
+  for (const asset of params.binAssets ?? []) {
+    zip.file(asset.item.href, asset.bytes);
+  }
   zip.file('Preview/PrvText.txt', params.previewText);
 }
 
@@ -104,12 +110,37 @@ export async function buildWorksheetHwpxBytes(
     level,
   });
 
+  // Embed visual concept-flow PNG diagram on Level 2/3 when enabled and Canvas is available
+  const binAssets: Array<{ item: ContentHpfBinItem; bytes: Uint8Array }> = [];
+  let conceptDiagramBinId: string | undefined;
+  const wantDiagram =
+    (level === 2 || level === 3) &&
+    project.config.supportProfile.showVisualScaffolding !== false &&
+    !options.onePageFit &&
+    project.diagnosis.preservedTerms.length >= 2;
+  if (wantDiagram) {
+    const svg = buildConceptFlowSvg(project.diagnosis.preservedTerms);
+    const pngBytes = svg ? await svgMarkupToPngBytes(svg, 960, 180) : null;
+    if (pngBytes) {
+      conceptDiagramBinId = 'conceptFlowImg';
+      binAssets.push({
+        item: {
+          id: conceptDiagramBinId,
+          href: 'BinData/concept_flow.png',
+          mediaType: 'image/png',
+        },
+        bytes: pngBytes,
+      });
+    }
+  }
+
   const sectionXml = buildStudentWorksheetSectionXml(cleanWorksheet, {
     commonTitle,
     antiStigmaMode: project.config.supportProfile.antiStigmaMode,
     onePageFit: options.onePageFit,
     bilingualLang: project.config.supportProfile.bilingualGlossaryLang,
     bilingualOutputMode: project.config.supportProfile.bilingualOutputMode,
+    conceptDiagramBinId,
   });
 
   const zip = new JSZip();
@@ -119,6 +150,7 @@ export async function buildWorksheetHwpxBytes(
     headerXml,
     sectionXml,
     previewText: buildPreviewPlainText(cleanWorksheet, commonTitle),
+    binAssets,
   });
 
   return zip.generateAsync({

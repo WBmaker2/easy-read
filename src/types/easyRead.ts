@@ -32,6 +32,7 @@ export interface SupportProfile {
   antiStigmaMode: boolean;
   bilingualGlossaryLang: BilingualGlossaryLang;
   bilingualOutputMode: BilingualOutputMode;
+  showVisualScaffolding?: boolean;
 }
 
 export interface PipelineConfig {
@@ -227,6 +228,7 @@ export const DEFAULT_SUPPORT_PROFILE: SupportProfile = {
   antiStigmaMode: true,
   bilingualGlossaryLang: 'none',
   bilingualOutputMode: 'separate_card',
+  showVisualScaffolding: true,
 };
 
 export const LEVEL_MARKER_MAP: Record<WorksheetLevelNumber, DiscreteMarker> = {

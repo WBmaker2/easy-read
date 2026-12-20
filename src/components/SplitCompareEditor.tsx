@@ -14,6 +14,10 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { splitKoreanSentences } from '../services/metrics/readabilityMetrics';
 import {
+  buildConceptFlowSvg,
+  buildStepFlowchartSvg,
+} from '../services/visual/scaffoldingDiagramRenderer';
+import {
   LEVEL_TEACHER_LABELS,
   type AdaptedPassage,
   type AdaptedQuestion,
@@ -30,6 +34,8 @@ interface WorksheetA4SheetProps {
   antiStigmaMode: boolean;
   onePageFit?: boolean;
   showInlineBilingual?: boolean;
+  showVisualScaffolding?: boolean;
+  preservedTerms?: string[];
   showPageGuide?: boolean;
   activeSpeechSentence?: string | null;
   className?: string;
@@ -47,12 +53,19 @@ export function WorksheetA4Sheet({
   antiStigmaMode,
   onePageFit = false,
   showInlineBilingual = false,
+  showVisualScaffolding = true,
+  preservedTerms = [],
   showPageGuide = false,
   activeSpeechSentence = null,
   className = '',
 }: WorksheetA4SheetProps) {
   const sheetRef = useRef<HTMLElement>(null);
   const [overflowsOnePage, setOverflowsOnePage] = useState(false);
+
+  const conceptFlowSvg =
+    showVisualScaffolding && !onePageFit && (worksheet.level === 2 || worksheet.level === 3)
+      ? buildConceptFlowSvg(preservedTerms, '핵심 개념 흐름')
+      : '';
 
   useEffect(() => {
     if (!showPageGuide || !sheetRef.current) return;
@@ -268,6 +281,14 @@ export function WorksheetA4Sheet({
           </div>
         </section>
 
+        {/* 5.5 Visual Scaffolding SVG Concept Flow (L2 / L3) */}
+        {conceptFlowSvg && (
+          <div
+            className="mt-4 overflow-hidden rounded-lg border border-[#D8E7E5] bg-white p-2"
+            dangerouslySetInnerHTML={{ __html: conceptFlowSvg }}
+          />
+        )}
+
         {/* 6. Questions */}
         <section className={onePageFit ? 'mt-4' : 'mt-7'}>
           <h2 className="mb-2 text-[11.5pt] font-bold text-[#1F5E5B]">■ 생각 다지기 활동</h2>
@@ -309,13 +330,25 @@ export function WorksheetA4Sheet({
                 )}
 
                 {q.stepHints.length > 0 && (
-                  <div className="mt-1.5 border-l-4 border-[#64748B] bg-[#F8FAFC] px-3 py-1.5 text-[9.5pt] text-[#475569]">
-                    {q.stepHints.map((hint, hIdx) => (
-                      <div key={hIdx}>
-                        • <MathText text={hint} />
-                      </div>
-                    ))}
-                  </div>
+                  showVisualScaffolding && !onePageFit && q.stepHints.length >= 2 ? (
+                    <div
+                      className="mt-2 overflow-hidden rounded-lg border border-[#D8E7E5] bg-white p-1.5"
+                      dangerouslySetInnerHTML={{
+                        __html: buildStepFlowchartSvg(q.stepHints, {
+                          title: '풀이 단계 순서도',
+                          accentColor: '#1F5E5B',
+                        }),
+                      }}
+                    />
+                  ) : (
+                    <div className="mt-1.5 border-l-4 border-[#64748B] bg-[#F8FAFC] px-3 py-1.5 text-[9.5pt] text-[#475569]">
+                      {q.stepHints.map((hint, hIdx) => (
+                        <div key={hIdx}>
+                          • <MathText text={hint} />
+                        </div>
+                      ))}
+                    </div>
+                  )
                 )}
 
                 <div
@@ -657,6 +690,8 @@ export function SplitCompareEditor({
               antiStigmaMode={project.config.supportProfile.antiStigmaMode}
               onePageFit={onePageFit}
               showInlineBilingual={showInlineBilingual}
+              showVisualScaffolding={project.config.supportProfile.showVisualScaffolding !== false}
+              preservedTerms={project.diagnosis.preservedTerms}
               showPageGuide
               activeSpeechSentence={activeSentence}
             />

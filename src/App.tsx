@@ -248,6 +248,10 @@ export function App() {
                   studio.activeProject!.config.supportProfile.bilingualGlossaryLang !== 'none' &&
                   studio.activeProject!.config.supportProfile.bilingualOutputMode === 'inline'
                 }
+                showVisualScaffolding={
+                  studio.activeProject!.config.supportProfile.showVisualScaffolding !== false
+                }
+                preservedTerms={studio.activeProject!.diagnosis.preservedTerms}
                 className="print-only-sheet"
               />
             </div>

@@ -1,10 +1,23 @@
-import { Archive, ChevronDown, Download, FileDown, Languages, Loader2, Printer } from 'lucide-react';
+import {
+  Archive,
+  ChevronDown,
+  Download,
+  FileDown,
+  FilePlus2,
+  Languages,
+  Loader2,
+  Printer,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
   downloadBilingualVocabCardHwpx,
   downloadEasyReadBundleZip,
   downloadWorksheetHwpx,
+  triggerBlobDownload,
 } from '../services/hwpx/easyReadHwpxBuilder';
+import { patchSchoolTemplateHwpx } from '../services/hwpx/schoolTemplatePatcher';
+import { sanitizeFileName } from '../services/hwpx/xmlEscape';
+import { MIMETYPE_CONTENT } from '../services/hwpx/templates/containerXml';
 import {
   BILINGUAL_LANG_OPTIONS,
   type EasyReadProject,
@@ -31,6 +44,7 @@ export function ExportWorksheetMenu({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const templateInputRef = useRef<HTMLInputElement>(null);
 
   const bilingualLang = project.config.supportProfile.bilingualGlossaryLang;
   const hasSeparateVocabCard =
@@ -93,8 +107,47 @@ export function ExportWorksheetMenu({
     }
   };
 
+  const handleTemplatePatch = async (file: File) => {
+    setBusy('template');
+    try {
+      const buf = await file.arrayBuffer();
+      const result = await patchSchoolTemplateHwpx(buf, project, activeLevel);
+      const baseName = sanitizeFileName(
+        project.worksheets[1].documentTitle || project.diagnosis.documentTitle,
+      );
+      const suffix = activeLevel === 1 ? 'A' : activeLevel === 2 ? 'B' : 'C';
+      triggerBlobDownload(
+        new Blob([result.bytes.slice()], { type: MIMETYPE_CONTENT }),
+        `${baseName}_학교양식_${suffix}.hwpx`,
+      );
+      onNotify(
+        result.mode === 'placeholder'
+          ? `학교 양식 치환 완료 (${result.replacedTokens.join(', ')})`
+          : '기존 학교 양식 하단에 활동지를 안전하게 덧붙여 저장했습니다.',
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '학교 양식 패칭에 실패했습니다.');
+    } finally {
+      setBusy(null);
+      setOpen(false);
+    }
+  };
+
   return (
     <div ref={menuRef} className="no-print relative flex items-center gap-1.5">
+      <input
+        ref={templateInputRef}
+        type="file"
+        accept=".hwpx"
+        className="sr-only"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            void handleTemplatePatch(file);
+            e.target.value = '';
+          }
+        }}
+      />
       <button
         type="button"
         onClick={() => void handleDownloadZip()}
@@ -171,6 +224,30 @@ export function ExportWorksheetMenu({
               <span className="text-[10px]">.hwpx</span>
             </button>
           )}
+
+          <div className="my-1.5 border-t border-[#E6E2DA]" />
+          <div className="px-3 py-1 text-[10px] font-bold tracking-wide text-[#858B87]">
+            기존 학교 양식 패칭
+          </div>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={busy !== null}
+            onClick={() => templateInputRef.current?.click()}
+            className="flex w-full items-start gap-2 px-3 py-2 text-left text-xs text-[#1F2421] hover:bg-[#FAF9F6]"
+          >
+            {busy === 'template' ? (
+              <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-[#1F5E5B]" />
+            ) : (
+              <FilePlus2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#1F5E5B]" />
+            )}
+            <div>
+              <div className="font-semibold">학교 양식(.hwpx)에 적용 (L{activeLevel})</div>
+              <div className="text-[10px] text-[#858B87]">
+                {'{{제목}} {{본문}} {{문항}} 또는 자동 덧붙이기'}
+              </div>
+            </div>
+          </button>
 
           <div className="my-1.5 border-t border-[#E6E2DA]" />
           <div className="px-3 py-1 text-[10px] font-bold tracking-wide text-[#858B87]">
