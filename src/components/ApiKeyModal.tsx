@@ -81,7 +81,7 @@ export function ApiKeyModal({
                 Google AI Studio API 키 설정
               </h2>
               <p className="text-xs text-[#565E5A]">
-                입력한 키는 외부 중계 서버로 전송되지 않으며, 기본으로 창을 닫으면 지워집니다.
+                입력한 키는 이 브라우저에만 저장되며 외부 중계 서버로 전송되지 않습니다.
               </p>
             </div>
           </div>
@@ -143,10 +143,10 @@ export function ApiKeyModal({
               <div className="text-xs leading-snug text-[#92400E]">
                 <div className="flex items-center gap-1 font-bold">
                   <ShieldAlert className="h-3.5 w-3.5" />
-                  이 창을 닫으면 키 자동 삭제 (기본)
+                  공용 PC (창을 닫으면 API 키 자동 삭제)
                 </div>
                 <p className="mt-0.5 text-[11px] opacity-90">
-                  체크를 풀면 이 브라우저에 키가 계속 남습니다. 혼자 쓰는 PC에서만 풀어 주세요.
+                  체크하지 않으면 이 브라우저에 키를 계속 기억합니다.
                 </p>
               </div>
             </label>
