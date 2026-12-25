@@ -14,7 +14,7 @@ const DB_VERSION = 1;
 const STORE_NAME = 'projects';
 
 const API_KEY_STORAGE_KEY = 'easy_read_gemini_api_key';
-const SESSION_ONLY_FLAG_KEY = 'easy_read_session_only_key';
+const REMEMBER_KEY_FLAG_KEY = 'easy_read_remember_key';
 const MODEL_STORAGE_KEY = 'easy_read_gemini_model';
 const PROFILE_STORAGE_KEY = 'easy_read_support_profile';
 
@@ -88,9 +88,9 @@ export async function parseImportedProjectJson(file: File): Promise<EasyReadProj
 
 export function loadSessionOnlyKeyMode(): boolean {
   try {
-    return localStorage.getItem(SESSION_ONLY_FLAG_KEY) === 'true';
+    return localStorage.getItem(REMEMBER_KEY_FLAG_KEY) !== 'true';
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -98,16 +98,22 @@ export function loadSavedApiKey(): string {
   try {
     const sessionKey = sessionStorage.getItem(API_KEY_STORAGE_KEY);
     if (sessionKey) return sessionKey;
-    return localStorage.getItem(API_KEY_STORAGE_KEY) ?? '';
+    const localKey = localStorage.getItem(API_KEY_STORAGE_KEY) ?? '';
+    if (localKey && loadSessionOnlyKeyMode()) {
+      // 예전 기본값으로 계속 남아 있던 키는 현재 창으로 옮기고 지운다.
+      sessionStorage.setItem(API_KEY_STORAGE_KEY, localKey);
+      localStorage.removeItem(API_KEY_STORAGE_KEY);
+    }
+    return localKey;
   } catch {
     return '';
   }
 }
 
-export function saveApiKey(key: string, sessionOnly = false): void {
+export function saveApiKey(key: string, sessionOnly = true): void {
   try {
     const trimmed = key.trim();
-    localStorage.setItem(SESSION_ONLY_FLAG_KEY, sessionOnly ? 'true' : 'false');
+    localStorage.setItem(REMEMBER_KEY_FLAG_KEY, sessionOnly ? 'false' : 'true');
     if (!trimmed) {
       localStorage.removeItem(API_KEY_STORAGE_KEY);
       sessionStorage.removeItem(API_KEY_STORAGE_KEY);
